@@ -317,7 +317,8 @@ END Scalar;
 
 PROCEDURE ^Value(VAR c: ARRAY OF CHAR; VAR key: ARRAY OF CHAR; f: Field; inArray: BOOLEAN);
 
-(* add an element to the array f; its value grows by " " and the element *)
+(* add an element to the array f; its value grows by " " and the element, up to MaxValLen characters: a
+  longer array has all its elements in items *)
 PROCEDURE AddItem(f: Field; VAR s: ARRAY OF CHAR);
 VAR it, p: Item; n, i: INTEGER;
 BEGIN
@@ -327,8 +328,7 @@ BEGIN
   n := Length(f.value);
   IF n > 0 THEN Put(f.value, n, " ") END;
   i := 0; WHILE s[i] # 0X DO Put(f.value, n, s[i]); INC(i) END;
-  f.value[n] := 0X;
-  IF n >= MaxValLen - 1 THEN Error("array too long") END
+  f.value[n] := 0X
 END AddItem;
 
 (* an array at pos, its elements to f; nested arrays are flattened *)

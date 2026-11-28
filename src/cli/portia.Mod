@@ -281,6 +281,20 @@ BEGIN
   RETURN TOML.GetField(s, key, val)
 END Field;
 
+(* the words of field key of section sec into list: of an array its elements, which may be more than
+   the text of the field holds (the files of a package) *)
+PROCEDURE FieldWords(doc: TOML.Doc; sec, key: ARRAY OF CHAR; VAR list: Item): BOOLEAN;
+VAR s: TOML.Section; f: TOML.Field; it: TOML.Item;
+BEGIN
+  s := TOML.GetSection(doc, sec); IF s = NIL THEN RETURN FALSE END;
+  f := TOML.Find(s, key); IF f = NIL THEN RETURN FALSE END;
+  IF f.kind = TOML.Array THEN
+    it := f.items; WHILE it # NIL DO AddWords(list, it.value); it := it.next END
+  ELSE AddWords(list, f.value)
+  END;
+  RETURN TRUE
+END FieldWords;
+
 (* the commands of a field: the elements of an array, or a text separated by ";" *)
 PROCEDURE Commands(doc: TOML.Doc; sec, key: ARRAY OF CHAR; VAR list: Item);
 VAR f: TOML.Field; it: TOML.Item;
@@ -379,10 +393,10 @@ BEGIN
   mod := "MODULES"; ms := TOML.GetSection(doc, mod);  (* the module lists name other architectures only: nothing here *)
   p.here := (ms = NIL) OR (ms.first = NIL) OR Field(doc, "MODULES", "all", v) OR Field(doc, "MODULES", arch, v);
   Commands(doc, "BUILD", arch, p.build);
-  IF Field(doc, "FILES", "all", v) THEN AddWords(p.files, v) END;
-  IF Field(doc, "FILES", arch, v) THEN AddWords(p.files, v) END;
+  IF FieldWords(doc, "FILES", "all", p.files) THEN END;
+  IF FieldWords(doc, "FILES", arch, p.files) THEN END;
   IF p.remote # "" THEN Localize(p) END;
-  IF Field(doc, "TESTS", "copy", v) THEN AddWords(p.tcopy, v) END;
+  IF FieldWords(doc, "TESTS", "copy", p.tcopy) THEN END;
   Commands(doc, "TESTS", "cmds", p.tcmds);
   COPY("TESTS.", mod); Append(mod, arch); Commands(doc, mod, "cmds", p.tcmds);  (* [TESTS.x86] cmds after *)
   Commands(doc, "TESTS", "ok", p.tok); Commands(doc, "TESTS", "bad", p.tbad);
