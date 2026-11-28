@@ -1227,7 +1227,7 @@ END DisplayBlock2;
 
 (** Display a picture.  Used internally by Pictures module only. sx, sy  and dx, dy changed!*)
 PROCEDURE DisplayBlock*(adr, dx, dy, w, h, sx, sy, mode: LONGINT);  (** non-portable *)
-VAR pw, pd, src, dst, h1 : LONGINT;
+VAR pw, pd, src, dst, h1 : LONGINT; d: INTEGER;
 BEGIN
 (* sX is DESTINATION *)
   IF sx< clipX THEN INC( w, sx-clipX); sx:= clipX END;
@@ -1242,7 +1242,7 @@ BEGIN
 *)
   h1:=h;
   IF (w > 0) & (h > 0) THEN
-    pd := 0;  SYSTEM.GET(adr+4, SYSTEM.VAL(INTEGER, pd));
+    SYSTEM.GET(adr+4, d);  pd := d;  (* polpo: was into the first two bytes of pd, its upper half on big-endian machines *)
     IF pd = 8 THEN
       SYSTEM.GET(adr+8, pw);
       SYSTEM.GET(adr+12, src);
