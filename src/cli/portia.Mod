@@ -75,6 +75,7 @@ TYPE
     name, category, version, desc: Name;  (* category: linux, system, devel, apps, games, lib *)
     deps, provides, conflicts, sources, files, modules, build: Item;  (* modules: names of sources *)
     remote: Name;  (* the base of the links of a remote package, else "" *)
+    tarball: BOOLEAN;  (* [REMOTE] tarball = true: the files of the commit in one download *)
     sums: Item;  (* of a remote package: repository path, sum in r *)
     tcopy, tcmds, tok, tbad: Item;  (* [TESTS]: files to copy, commands, lines expected, texts refused *)
     tdisplay: BOOLEAN;  (* the tests need the desktop (X11) *)
@@ -365,10 +366,11 @@ BEGIN
   END;
   NEW(p); COPY(name, p.name); COPY(cat, p.category); COPY(version, p.version);
   IF ~Field(doc, "PACKAGE", "description", p.desc) THEN p.desc := "" END;
-  p.remote := "";
+  p.remote := ""; p.tarball := FALSE;
   IF Field(doc, "REMOTE", "type", v) & (v = "files") & Field(doc, "REMOTE", "uri", v) THEN
     COPY(v, p.remote); i := Len(p.remote); IF (i > 0) & (p.remote[i-1] = "/") THEN p.remote[i-1] := 0X END;
-    ReadSums(doc, p.sums)
+    ReadSums(doc, p.sums);
+    p.tarball := Field(doc, "REMOTE", "tarball", v) & (v = "true")
   END;
   Keys(doc, "DEPS", p.deps); Keys(doc, "PROVIDES", p.provides); Keys(doc, "CONFLICTS", p.conflicts);
   COPY("DEPS.", mod); Append(mod, arch); Keys(doc, mod, p.deps);  (* [DEPS.x86]: only on that architecture *)
@@ -1001,11 +1003,62 @@ BEGIN
   RETURN TRUE
 END CopyFile;
 
+(* with tarball = true in [REMOTE] and the files on raw.githubusercontent.com: the commit as one tarball
+   from codeload.github.com, unpacked into portia.tar/, and the files of the recipe from there into
+   src/pkg/<name>/, where Download finds them with their sums; what is missing is downloaded singly *)
+PROCEDURE Tarball(p: Package);
+CONST Raw = "https://raw.githubusercontent.com/";
+VAR url, line: ARRAY 1024 OF CHAR; raw, dir, tmp, tree, from, to: Name; it: Item; i, j, k: LONGINT; res: INTEGER;
+
+  PROCEDURE Move(VAR r: ARRAY OF CHAR);
+  BEGIN
+    COPY(tree, from); Append(from, r); COPY(dir, to); Append(to, r); Root.Join(to, to);
+    IF Root.Exists(from) THEN MakeDirs(to); F.Rename(from, to, res) END
+  END Move;
+
+BEGIN
+  IF ~Prefix(p.remote, Raw) THEN RETURN END;
+  raw := Raw; i := Len(raw); k := Len(p.remote); WHILE (k > i) & (p.remote[k-1] # "/") DO DEC(k) END;
+  url := "https://codeload.github.com/"; j := Len(url);
+  WHILE i < k DO url[j] := p.remote[i]; INC(i); INC(j) END;  (* owner/repo/ *)
+  url[j] := 0X; Append(url, "tar.gz/"); j := Len(url);
+  WHILE p.remote[i] # 0X DO url[j] := p.remote[i]; INC(i); INC(j) END;  (* the commit *)
+  url[j] := 0X;
+  Root.Join("portia.tmp", tmp); Root.Join("portia.tar", tree);
+  IF Root.Exists(tree) THEN F.RemoveDirectory(tree, TRUE, res) END;
+  line := "fetch.Get "; Append(line, url); Append(line, " "); Append(line, tmp);
+  Pre; Out.String("downloading "); Out.String(url); Out.Ln;
+  IF Run(line) & Root.Exists(tmp) THEN
+    line := "tar.Unpack "; Append(line, tmp); Append(line, " "); Append(line, tree); Append(line, " 1");
+    IF Run(line) THEN
+      Append(tree, "/"); PackageDir(p, dir);
+      it := p.sources; WHILE it # NIL DO Move(it.r); it := it.next END;
+      it := p.files; WHILE it # NIL DO Move(it.r); it := it.next END;
+      tree[Len(tree) - 1] := 0X
+    END
+  END;
+  IF Root.Exists(tmp) THEN F.Delete(tmp, res) END;
+  IF Root.Exists(tree) THEN F.RemoveDirectory(tree, TRUE, res) END
+END Tarball;
+
 (* download the files of the remote package p; install: copy the files with a destination there *)
 PROCEDURE FetchPackage(p: Package; install: BOOLEAN): BOOLEAN;
 VAR it: Item; dir, from, to: Name;
+
+  PROCEDURE Missing(p: Package; it: Item; VAR dir: ARRAY OF CHAR): BOOLEAN;  (* a file of it not in dir with its sum *)
+  VAR sum, full: Name;
+  BEGIN
+    WHILE it # NIL DO
+      COPY(dir, full); Append(full, it.r); Root.Join(full, full);
+      IF ~SumOf(p, it.r, sum) OR ~Root.Exists(full) OR ~Checksums.Matches(sum, full) THEN RETURN TRUE END;
+      it := it.next
+    END;
+    RETURN FALSE
+  END Missing;
+
 BEGIN
   PackageDir(p, dir);
+  IF p.tarball & (Missing(p, p.sources, dir) OR Missing(p, p.files, dir)) THEN Tarball(p) END;
   it := p.sources; WHILE it # NIL DO IF ~Download(p, it.r) THEN RETURN FALSE END; it := it.next END;
   it := p.files;
   WHILE it # NIL DO
