@@ -48,6 +48,7 @@ MODULE Modules0;  (* RC 14.2.94 *)  (* object model *)  (** MIPS/RISC-V/ARMv7/Po
     importing: ARRAY 256 OF CHAR;  (* a module or object file name *)
 
   CONST
+    PageSize = 4096;  (* polpo: the code of a module begins and ends on such a boundary *)
     done = 0;
     fileNotFound = 1;
     invalidObjFile = 2;
@@ -286,6 +287,7 @@ END FindMod;
       imps: ARRAY 64 OF Module;
       types: ARRAY 128 OF Type;
       arrPtr: ArrPtr;
+      cpad: LONGINT;  (* polpo: bytes before the constants, so that sb is on a page boundary *)
       modname, impname: ModuleName;
 
     PROCEDURE Block(tag: CHAR);
@@ -454,10 +456,14 @@ END FindMod;
 *)  
       S.PUT(S.VAL(ADDRESS, arrPtr) - 4, t);
       S.PUT(S.ADR(m.data0), arrPtr);
-      m.sb := S.ADR(arrPtr.data) + (gvarSize+ consize+3) DIV 4*4;
+      (* polpo: the code on pages of its own, from sb on: qemu translated code again whenever a variable
+        on one of its pages was written, which made big programs very slow there *)
+      cpad := (-(S.ADR(arrPtr.data) + (gvarSize+ consize+3) DIV 4*4)) MOD PageSize;
+      m.sb := S.ADR(arrPtr.data) + cpad + (gvarSize+ consize+3) DIV 4*4;
       m.cb:=m.sb;  (* only used for compatibility with legacy x86 *)
-      arrPtr.len := (gvarSize+ consize+3) DIV 4+codesize;
-      INC(S.VAL(ADDRESS, arrPtr), ((gvarSize+ consize+3+codesize*4 + 35) DIV 16)*16);
+      arrPtr.len := (cpad + gvarSize+ consize+3) DIV 4+codesize;
+      INC(S.VAL(ADDRESS, arrPtr), ((cpad + gvarSize+ consize+3+codesize*4 + 35) DIV 16)*16);
+      INC(S.VAL(ADDRESS, arrPtr), (-S.VAL(ADDRESS, arrPtr)) MOD PageSize);  (* the refs on the next page *)
   
       S.PUT(S.VAL(ADDRESS, arrPtr) - 4, t);
       S.PUT(S.ADR(m.refs), arrPtr);
@@ -491,7 +497,7 @@ END FindMod;
     NEW(m);
     k := ((LONG(nofexp)*SIZE(Export) + 35) DIV 16 + (LONG(nofdesc)*4 + 35) DIV 16 +
       (LONG(nofcom)*SIZE(Cmd) + 35) DIV 16 + (LONG(nofptr)*4 + 35) DIV 16 + ((nofimp+1)*4 + 35) DIV 16 +
-      (datasize + (-datasize) MOD 8 + consize + codesize*4 + 35) DIV 16 + (refsize + 35) DIV 16)*16;
+      (datasize + (-datasize) MOD 8 + consize + codesize*4 + 35) DIV 16 + (refsize + 35) DIV 16)*16 + 2*PageSize;
     m.next := Kernel.modules; Kernel.modules := m;
     m.name := modname; (*m.init := FALSE;*) m.refcnt := -1;
     S.NEW(arrPtr, k); BuildModBlock;
@@ -530,7 +536,7 @@ END FindMod;
     Block(84X); i := 0; t := m.sb;
     WHILE i < nofptr DO ReadNum(f, k); m.ptrTab[i] := t + k; INC(i) END;
   (* ConstBlk *)
-    Block(87X); i := 0; t:=S.ADR(m.data0^);
+    Block(87X); i := 0; t:=S.ADR(m.data0^) + cpad;
     WHILE i < consize DO S.GET(f.adrpos, ch); INC(f.adrpos); S.PUT(t, ch); INC(t); INC(i) END ;
   (* CodeBlk *)
     Block(88X);
