@@ -654,6 +654,7 @@ TYPE
   PROCEDURE OpenFinder* (VAR F: Finder; T: Text; pos: LONGINT);
     VAR p: Piece; org: LONGINT;
   BEGIN
+    IF pos > T.len THEN pos := T.len END;  (* polpo: see OpenReader *)
     FindPiece(T, pos, org, p); F.T := T;
     WHILE (p.f # Wfile) & IsCharacterLibrary(p.lib) DO
       org := org + p.len; p := p.next
@@ -680,6 +681,9 @@ TYPE
   PROCEDURE OpenReader* (VAR R: Reader; T: Text; pos: LONGINT);
     VAR p: Piece; org: LONGINT;
   BEGIN
+    (* polpo: a position beyond the end is the end, as in Oberon V4: from there FindPiece went on past the
+      trailer into the first piece, and the reader read the text again from its start *)
+    IF pos > T.len THEN pos := T.len END;
     FindPiece(T, pos, org, p); R.T := T; R.lib := NIL;
   R.stamp := T.stamp; R.bufpos := 0; R.buflen := 0;
     R.ref := p; R.org := org; R.off := pos - org;
