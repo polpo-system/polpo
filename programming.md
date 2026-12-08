@@ -394,6 +394,50 @@ then by calling Oberon.CallTask, which calls the next task in turn if its time h
 The console has no such loop: loksh runs one command after the other, and a console command does
 its work before it returns. sound.Play returns when the file has played.
 
+## Coroutines
+
+A coroutine is a procedure with a stack of its own, which can stop in the middle and go on later
+from the same place. Coroutines (base package coroutines) has the interface of Native Oberon:
+Init(c, P, size) gives the coroutine c the procedure P and a stack of at least size bytes (64 KB
+at least), Start(c) runs it for the first time, Transfer(c) stops the running coroutine and lets
+c go on, and main is the coroutine of the command itself. Here a coroutine computes squares and
+hands each one to main:
+
+    MODULE Squares;
+    IMPORT Coroutines, Out;
+
+    VAR gen: Coroutines.Coroutine; value: LONGINT;
+
+    PROCEDURE Count(me: Coroutines.Coroutine);
+      VAR i: LONGINT;
+    BEGIN
+      FOR i := 1 TO 5 DO value := i * i; Coroutines.Transfer(Coroutines.main) END
+    END Count;
+
+    PROCEDURE Run*;
+      VAR i: LONGINT;
+    BEGIN
+      NEW(gen); Coroutines.Init(gen, Count, 0); Coroutines.Start(gen);
+      FOR i := 1 TO 5 DO Out.Int(value, 4); Coroutines.Transfer(gen) END;
+      Out.Ln
+    END Run;
+
+    END Squares.
+
+Squares.Run writes 1 4 9 16 25. Count keeps its variable i on its own stack between the changes.
+When its procedure returns, a coroutine has ended and main goes on; a coroutine that has ended
+cannot be transferred to again.
+
+Only one coroutine runs at a time, and control changes only where Transfer or Start is called.
+Coroutines share the variables of their modules without locks: between two changes nothing else
+runs. A coroutine that waits for something, such as data from a socket, must not block in the
+system call: it checks without waiting and transfers to another coroutine meanwhile. The garbage
+collector scans the stack of every coroutine, so a pointer that only a waiting coroutine holds in a
+local variable keeps its object. A trap in a coroutine ends it; in the shell and in the desktop
+main goes on as after any trap. The stacks lie outside the heap and are given back when a coroutine
+ends. Below each stack is a page that cannot be touched: a coroutine that needs more stack than it
+got stops loksh there instead of writing over other memory.
+
 ## Windows of their own
 
 A desktop program can put any frame into an X11 window of its own: Windows.Open(F, title, W, H)
