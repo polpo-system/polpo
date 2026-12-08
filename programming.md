@@ -279,7 +279,7 @@ A stack that overflows (recursion without end, or very large local variables) is
 itself, on the standard error in the console and in the desktop: there is no stack left for the
 usual handler, so the kernel runs on a stack of its own for the signal and writes
 
-    TRAP -4: stack overflow
+    TRAP -14: stack overflow
       Test.Recurse  pc 152
       Test.Recurse  pc 206
       Test.Recurse  pc 206
