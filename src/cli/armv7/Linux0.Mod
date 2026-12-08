@@ -855,7 +855,39 @@ BEGIN
   SYSTEM.CODE(SVC)
 END SigReturn0;
 
+(* polpo: the restorer of the frames of SA_SIGINFO *)
+PROCEDURE RtSigReturn0;
+BEGIN
+  SYSTEM.PUTREG(7, 173);  (* rt_sigreturn *)
+  SYSTEM.CODE(SVC)
+END RtSigReturn0;
+
 (* ARM *)
+PROCEDURE SigAltStack0( ss, oss: LONGINT): LONGINT;
+BEGIN
+  SYSTEM.CODE(LDMIA2);  (* LDMIA SP, {R0 R1} *)
+  SYSTEM.PUTREG(7, 186);  (* sigaltstack *)
+  SYSTEM.CODE(SVC);
+  SYSTEM.CODE(BX);
+END SigAltStack0;
+
+(** polpo: size bytes at adr as the stack of the handlers of SIGSEGV (SetSignal), so that a stack overflow still finds a
+  stack *)
+PROCEDURE SetAltStack*( adr, size: LONGINT): LONGINT;
+VAR ss: RECORD sp, flags, size: LONGINT END;
+BEGIN
+  ss.sp:= adr; ss.flags:= 0; ss.size:= size;
+  RETURN SigAltStack0( SYSTEM.ADR(ss), 0)
+END SetAltStack;
+
+(** polpo: the address of the memory fault of a SIGSEGV, si_addr at 12 in its siginfo (the record SigInfo does not
+  have it there; the fault_address of the sigcontext stays 0 under qemu) *)
+PROCEDURE FaultAdr*( si: SigInfo; sc: SigContext): LONGINT;
+VAR a: LONGINT;
+BEGIN
+  SYSTEM.GET( SYSTEM.VAL( LONGINT, si) + 12, a); RETURN a
+END FaultAdr;
+
 PROCEDURE SetSignal*( nr: LONGINT; handler: Proc): LONGINT;
 CONST SARESTART= 10000000H; SARESTORER= 4000000H;
 TYPE
@@ -869,7 +901,11 @@ BEGIN
   h.handler:= handler;
   h.mask:= {};
   h.flags:= SARESTART + SARESTORER;
-  ret:= SigReturn0; h.restorer:= SYSTEM.VAL( LONGINT, ret);
+  ret:= SigReturn0;
+  IF nr = SIGSEGV THEN  (* polpo: SA_ONSTACK, on the stack of SetAltStack; SA_SIGINFO for the address of the fault *)
+    h.flags:= h.flags + 8000000H + 4; ret:= RtSigReturn0
+  END;
+  h.restorer:= SYSTEM.VAL( LONGINT, ret);
   RETURN SIGAction0( nr, SYSTEM.ADR(h), 0);
 END SetSignal;
 

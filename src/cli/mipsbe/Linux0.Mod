@@ -729,6 +729,31 @@ BEGIN
 END Fixup;
 
 (* MIPS*)
+PROCEDURE SigAltStack0( ss, oss: LONGINT): LONGINT;
+BEGIN
+  SYSTEM.PUTREG( 2, 4206);        (* sigaltstack *)
+  SYSTEM.CODE( 12);              (* SYSCALL *)
+  SYSTEM.CODE( 10070004H);      (* BEQ R7, R0, +16*)
+  SYSTEM.CODE( 0);              (* NOP , branch delay slot*)
+  SYSTEM.CODE( 10000002H);        (* B +8 *)
+  SYSTEM.CODE( 00021022H);        (* SUB R2, 0, R2, branch delay slot  *)
+END SigAltStack0;
+
+(** polpo: size bytes at adr as the stack of the handlers of SIGSEGV (SetSignal), so that a stack overflow still finds a
+  stack; the stack_t of MIPS has the size before the flags *)
+PROCEDURE SetAltStack*( adr, size: LONGINT): LONGINT;
+VAR ss: RECORD sp, size, flags: LONGINT END;
+BEGIN
+  ss.sp:= adr; ss.size:= size; ss.flags:= 0;
+  RETURN SigAltStack0( SYSTEM.ADR(ss), 0)
+END SetAltStack;
+
+(** polpo: the address of the memory fault of a signal *)
+PROCEDURE FaultAdr*( si: SigInfo; sc: SigContext): LONGINT;
+BEGIN
+  RETURN si.adr
+END FaultAdr;
+
 PROCEDURE SetSignal*( nr: LONGINT; handler: Proc): LONGINT;
 CONST SARESTART= 10000000H;
 TYPE
@@ -740,6 +765,7 @@ TYPE
 VAR h: SigAction;
 BEGIN
   h.flags:= {3};  (* SA_SIGINFO *)
+  IF nr = SIGSEGV THEN INCL( h.flags, 27) END;  (* polpo: SA_ONSTACK, on the stack of SetAltStack *)
   h.handler:= handler;
   h.mask:= {};
   RETURN SIGAction0( nr, SYSTEM.ADR(h), 0);

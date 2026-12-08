@@ -642,6 +642,30 @@ BEGIN
   END
 END Fixup;
 
+PROCEDURE SigAltStack0( ss, oss: LONGINT): LONGINT;
+BEGIN
+  SYSTEM.PUTREG( NRR, 132);        (* sigaltstack *)
+  SYSTEM.CODE( ECALL);
+  SYSTEM.CODE( JALR);
+END SigAltStack0;
+
+(** polpo: size bytes at adr as the stack of the handlers of SIGSEGV (SetSignal), so that a stack overflow still finds a
+  stack *)
+PROCEDURE SetAltStack*( adr, size: LONGINT): LONGINT;
+VAR ss: RECORD sp, flags, size: LONGINT END;
+BEGIN
+  ss.sp:= adr; ss.flags:= 0; ss.size:= size;
+  RETURN SigAltStack0( SYSTEM.ADR(ss), 0)
+END SetAltStack;
+
+(** polpo: the address of the memory fault of a signal, si_addr at 12 in the siginfo (the record SigInfo does not have
+  it there) *)
+PROCEDURE FaultAdr*( si: SigInfo; sc: SigContext): LONGINT;
+VAR a: LONGINT;
+BEGIN
+  SYSTEM.GET( SYSTEM.VAL( LONGINT, si) + 12, a); RETURN a
+END FaultAdr;
+
 PROCEDURE SetSignal*( nr: LONGINT; handler: Proc): LONGINT;
 TYPE
   SigAction = RECORD
@@ -653,6 +677,7 @@ VAR h: SigAction;
 BEGIN
   h.handler:= handler;
   h.flags:={ 30};  (* was{ 30, 2}30=SA_NODEFER, 28=SARESTART, 26=RESTORER 2=SIGINFO?*)
+  IF nr = SIGSEGV THEN h.flags := h.flags + { 2, 27} END;  (* polpo: SA_SIGINFO (qemu fills the siginfo then only), SA_ONSTACK *)
   h.mask:={}; h.restorer:=NIL;
   RETURN SIGAction0( nr, SYSTEM.ADR(h), 0);
 END SetSignal;

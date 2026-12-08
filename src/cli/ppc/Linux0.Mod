@@ -525,6 +525,27 @@ BEGIN
   END
 END Fixup;
 
+PROCEDURE SigAltStack0( ss, oss: LONGINT): LONGINT;
+BEGIN
+  SYSTEM.PUTREG( 0, 185);  (* sigaltstack *)
+  SYSTEM.CODE( SC); SYSTEM.CODE( BNSLR); SYSTEM.CODE( NEG3); SYSTEM.CODE( BLR)
+END SigAltStack0;
+
+(** polpo: size bytes at adr as the stack of the handlers of SIGSEGV (SetSignal), so that a stack overflow still finds a
+  stack *)
+PROCEDURE SetAltStack*( adr, size: LONGINT): LONGINT;
+VAR ss: RECORD sp, flags, size: LONGINT END;
+BEGIN
+  ss.sp:= adr; ss.flags:= 0; ss.size:= size;
+  RETURN SigAltStack0( SYSTEM.ADR(ss), 0)
+END SetAltStack;
+
+(** polpo: the address of the memory fault of a signal *)
+PROCEDURE FaultAdr*( si: SigInfo; sc: SigContext): LONGINT;
+BEGIN
+  RETURN si.adr
+END FaultAdr;
+
 PROCEDURE SetSignal*( nr: LONGINT; handler: Proc): LONGINT;
 TYPE
   SigAction = RECORD
@@ -537,6 +558,7 @@ VAR h: SigAction;
 BEGIN
   h.handler:= handler;
   h.flags:={ 2, 30};  (* SA_SIGINFO (siginfo and ucontext in r4, r5), SA_NODEFER *)
+  IF nr = SIGSEGV THEN INCL( h.flags, 27) END;  (* polpo: SA_ONSTACK, on the stack of SetAltStack *)
   h.restorer:=NIL; h.mask:={}; h.mask2:={};
   RETURN SIGAction0( nr, SYSTEM.ADR(h), 0);
 END SetSignal;

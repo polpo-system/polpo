@@ -396,13 +396,32 @@ CODE {SYSTEM.i386}
   INT  80H
 END SigAction0;
 
+PROCEDURE SigAltStack0( ss, oss: LONGINT): LONGINT;
+CONST SIGALTSTACK= 186;
+CODE {SYSTEM.i386}
+  MOV  EAX, SIGALTSTACK
+  MOV  EBX, ss[ EBP]
+  MOV  ECX, oss[ EBP]
+  INT  80H
+END SigAltStack0;
+
+(** polpo: size bytes at adr as the stack of the handlers of SIGSEGV (SetSignal), so that a stack overflow still finds a
+  stack *)
+PROCEDURE SetAltStack*( adr, size: LONGINT): LONGINT;
+VAR ss: RECORD sp, flags, size: LONGINT END;
+BEGIN
+  ss.sp:= adr; ss.flags:= 0; ss.size:= size;
+  RETURN SigAltStack0( SYSTEM.ADR(ss), 0)
+END SetAltStack;
+
 PROCEDURE SetSignal*( nr: LONGINT; handler: SigHandler): LONGINT;
-CONST SARESTART= 10000000H;
+CONST SARESTART= 10000000H; SAONSTACK= 8000000H;
 VAR h, d: SigAction;
 BEGIN
   h.handler:= handler;
   h.mask:= {};
   h.flags:= SARESTART;
+  IF nr = SIGSEGV THEN h.flags:= h.flags + SAONSTACK END;  (* polpo: on the stack of SetAltStack *)
   h.restorer:= 0;
   RETURN SigAction0( nr, SYSTEM.ADR(h), SYSTEM.ADR(d));
 END SetSignal;

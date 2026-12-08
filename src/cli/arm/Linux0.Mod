@@ -71,7 +71,7 @@ CONST
   SIGTRAP= 5;    (* HALT( x) *)
   SIGFPE* = 8;    (* DIV 0 *)
   SIGKILL= 9;  (* kill *)
-  SIGSEGV= 11;  (* segmentation fault *)
+  SIGSEGV*= 11;  (* segmentation fault *)
   SIGPIPE= 13;  (* in KDE alt-F4 *)
   SIGALRM= 14;  (* signal  from alarm(1) *)
   SIGTERM = 15;  (* ctrl-alt-del *)
@@ -301,6 +301,31 @@ CODE
   SWI  0
 END SigReturn0;
 
+(* polpo: the restorer of the frames of SA_SIGINFO *)
+PROCEDURE RtSigReturn0;
+CODE
+  MOV  R7, 173  (* RT_SIGRETURN *)
+  SWI  0
+END RtSigReturn0;
+
+PROCEDURE SigAltStack0( ss, oss: LONGINT): LONGINT;
+CODE
+  LDR  R1, [SP],4
+  LDR  R0, [SP],4
+  MOV  R7, 186  (* SIGALTSTACK *)
+  SWI  0
+  MOV  PC, LR
+END SigAltStack0;
+
+(** polpo: size bytes at adr as the stack of the handlers of SIGSEGV (SetSignal), so that a stack overflow still finds a
+  stack; its handler gets the frame of SA_SIGINFO: the siginfo, then the ucontext *)
+PROCEDURE SetAltStack*( adr, size: LONGINT): LONGINT;
+VAR ss: RECORD sp, flags, size: LONGINT END;
+BEGIN
+  ss.sp:= adr; ss.flags:= 0; ss.size:= size;
+  RETURN SigAltStack0( SYSTEM.ADR(ss), 0)
+END SetAltStack;
+
 PROCEDURE SetSignal*( nr: LONGINT; handler: SigHandler): LONGINT;
 CONST SARESTART= 10000000H; SARESTORER= 4000000H;
 TYPE
@@ -314,7 +339,11 @@ BEGIN
   h.handler:= handler;
   h.mask:= {};
   h.flags:= SARESTART + SARESTORER;
-  ret:= SigReturn0; h.restorer:= SYSTEM.VAL( LONGINT, ret);
+  ret:= SigReturn0;
+  IF nr = SIGSEGV THEN  (* polpo: SA_ONSTACK, on the stack of SetAltStack; SA_SIGINFO for the address of the fault *)
+    h.flags:= h.flags + 8000000H + 4; ret:= RtSigReturn0
+  END;
+  h.restorer:= SYSTEM.VAL( LONGINT, ret);
   RETURN SigAction0( nr, SYSTEM.ADR(h), SYSTEM.ADR(d));
 END SetSignal;
 
