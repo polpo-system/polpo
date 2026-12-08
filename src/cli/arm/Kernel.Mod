@@ -203,6 +203,9 @@ VAR
   startTime: Timeval;
   stackHook*: PROCEDURE (sp, org: LONGINT);  (** polpo: set by Coroutines: GC then leaves the stacks to it, and it
     marks the used part of each with MarkStack; sp is the stack pointer of GC, org the top of the main stack *)
+  altLo, altHi: LONGINT;  (* polpo: the alternate stack of the handler of SIGSEGV *)
+  tTrap, tFp, tPc, tPage, frames: LONGINT;  (* polpo: a trap handed on from the alternate stack *)
+  trappedP: Proc;
 
 (** -- Low-level tracing support -- *)
 (** WriteChar - Write a character to the trace output *)
@@ -485,6 +488,72 @@ END DefaultTrapHandler;
 
 (* ExceptionHandler - Exception dispatcher *)
 (* OLR *)
+(* polpo: the report of a stack overflow, written on the alternate stack to fd 2 with no memory of the heap *)
+PROCEDURE ErrStr(s: ARRAY OF CHAR);
+  VAR n, r: LONGINT;
+BEGIN
+  n := 0; WHILE (n < LEN(s)) & (s[n] # 0X) DO INC(n) END;
+  IF n > 0 THEN r := Linux0.Write0(2, SYSTEM.ADR(s[0]), n) END
+END ErrStr;
+
+PROCEDURE ErrLn;
+  VAR c: CHAR; r: LONGINT;
+BEGIN
+  c := 0AX; r := Linux0.Write0(2, SYSTEM.ADR(c), 1)
+END ErrLn;
+
+PROCEDURE ErrInt(x: LONGINT);
+  VAR d: ARRAY 12 OF CHAR; i, k: LONGINT;
+BEGIN
+  IF x < 0 THEN ErrStr("-"); x := -x END;
+  i := 0; REPEAT d[i] := CHR(ORD("0") + x MOD 10); x := x DIV 10; INC(i) UNTIL x = 0;
+  k := 0; WHILE k < i DIV 2 DO d[11] := d[k]; d[k] := d[i-1-k]; d[i-1-k] := d[11]; INC(k) END;
+  d[i] := 0X; ErrStr(d)
+END ErrInt;
+
+PROCEDURE OverflowFrame(m: Module; pc: LONGINT; VAR name: ARRAY OF CHAR);
+BEGIN
+  IF m # NIL THEN
+    IF frames < 16 THEN
+      ErrStr("  "); ErrStr(m.name);
+      IF name = "$$" THEN ErrStr(" (module body)") ELSIF name # "" THEN ErrStr("."); ErrStr(name) END;
+      ErrStr("  pc "); ErrInt(pc); ErrLn
+    ELSIF frames = 16 THEN ErrStr("  ..."); ErrLn
+    END;
+    INC(frames)
+  END
+END OverflowFrame;
+
+(* polpo: a fault next to the stack pointer: the stack has no room left *)
+PROCEDURE IsOverflow(page, sp: LONGINT): BOOLEAN;
+  VAR d: LONGINT;
+BEGIN
+  d := page - sp;  (* the addresses of a 32-bit stack can be negative numbers: their difference is right *)
+  RETURN ~((page >= 0) & (page < 4096)) & (d >= -4096) & (d < 1000000H)  (* the first page: a NIL reference *)
+END IsOverflow;
+
+(* polpo: a SIGSEGV handled on the alternate stack that was no overflow goes on here, below the frames of the trap, as
+  without the alternate stack: the trap handler, then the loop *)
+PROCEDURE Trapped;
+BEGIN
+  IF (handler = NIL) OR (showState IN traceheap) THEN DefaultTrapHandler(tTrap, tFp, tPc, tPage) END;
+  IF handler # NIL THEN handler(tTrap, tFp, tPc, tPage) END;
+  IF loop = NIL THEN Shutdown(2) END;
+  SYSTEM.PUTREG(Linux0.SP, Linux0.StackOrg); SYSTEM.PUTREG(Linux0.FP, Linux0.StackOrg);
+  loop
+END Trapped;
+
+(* polpo: the alternate stack of the handler of SIGSEGV, so that an overflow of a stack still finds a stack *)
+PROCEDURE InitAltStack;
+  CONST Size = 10000H;
+  VAR a, r: LONGINT;
+BEGIN
+  a := Linux0.Mmap20(0, Size, 3, Linux0.MAPPRIVATE + Linux0.MAPANONYMOUS, 0, 0);
+  IF (a < 0) & (a > -4096) THEN RETURN END;
+  r := Linux0.SetAltStack(a, Size);
+  IF r = 0 THEN altLo := a; altHi := a + Size; trappedP := Trapped END
+END InitAltStack;
+
 PROCEDURE SignalHandler;
 VAR trap, fp: LONGINT; state: SigCPTR;
 BEGIN
@@ -499,7 +568,11 @@ REPEAT
 UNTIL (state.r0=1236H) OR (trap>1000H);
 WriteString(">>>>> i= "); WriteInt(i-4, 8); WriteLn;
 *)
-  state:= SYSTEM.VAL( SigCPTR, fp+28); (* 28 with VAR trap, fp: LONGINT; state: SigCPTR; *)
+  IF trap = Linux0.SIGSEGV THEN  (* polpo: SA_SIGINFO: the siginfo (128 bytes), then the ucontext *)
+    state:= SYSTEM.VAL( SigCPTR, fp+28+128); SYSTEM.GET( fp+8+12, tPage)  (* si_addr *)
+  ELSE
+    state:= SYSTEM.VAL( SigCPTR, fp+28); (* 28 with VAR trap, fp: LONGINT; state: SigCPTR; *)
+  END;
 
   CASE trap OF
     Linux0.SIGINT: trap:=13;  (* ctrl-c from terminal *)
@@ -519,8 +592,19 @@ WriteString(">>>>> i= "); WriteInt(i-4, 8); WriteLn;
     IF siglevel >2 THEN Halt("Recursive trap", siglevel) END;
     WriteString("Error: Signal while handling Signal"); WriteLn;
   END;
-  IF (handler= NIL) OR (showState IN traceheap)  THEN DefaultTrapHandler( trap, state.fp, state.pc, state^.faultAddr) END;
-  IF (handler # NIL) THEN handler( trap, state.fp, state^.pc, state^.faultAddr ) END;  (* was: handler |trap 16: Disk full *)
+  IF (altLo # 0) & (fp >= altLo) & (fp < altHi) THEN  (* polpo: a SIGSEGV, on the alternate stack *)
+    IF IsOverflow(tPage, state.sp) THEN
+      ErrLn; ErrStr("TRAP "); ErrInt(trap); ErrStr(": stack overflow"); ErrLn;
+      frames := 0; Trace(state.fp, state.pc, OverflowFrame)
+    ELSE  (* the handlers run below the frames of the trap, in Trapped *)
+      tTrap := trap; tFp := state.fp; tPc := state.pc;
+      state.sp := (state.sp - 1024) DIV 16 * 16; state.pc := SYSTEM.VAL(LONGINT, trappedP);
+      DEC(siglevel); RETURN
+    END
+  ELSE
+    IF (handler= NIL) OR (showState IN traceheap)  THEN DefaultTrapHandler( trap, state.fp, state.pc, state^.faultAddr) END;
+    IF (handler # NIL) THEN handler( trap, state.fp, state^.pc, state^.faultAddr ) END;  (* was: handler |trap 16: Disk full *)
+  END;
   DEC( siglevel);
   IF loop=NIL THEN Shutdown( 2) END;  (* polpo: exit status 2 after a trap *)
   state.sp:= Linux0.StackOrg;
@@ -1580,7 +1664,7 @@ BEGIN
   END;
   InitRuntime;
   InitHeap;
-  InitTrapHandling;
+  InitTrapHandling; InitAltStack;  (* polpo *)
 END Init;
 
 PROCEDURE GetArg*(n: LONGINT; VAR s: ARRAY OF CHAR);

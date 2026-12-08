@@ -218,6 +218,11 @@ VAR
   SigTab: ARRAY 32 OF LONGINT;
   stackHook*: PROCEDURE (sp, org: LONGINT);  (** polpo: set by Coroutines: GC then leaves the stacks to it, and it
     marks the used part of each with MarkStack; sp is the stack pointer of GC, org the top of the main stack *)
+  altLo, altHi, hsp: LONGINT;  (* polpo: the alternate stack of the handler of SIGSEGV, the stack pointer of the handler *)
+  tSig, tTrap, tSp, tPc, tPage: LONGINT;  (* polpo: a trap handed on from the alternate stack *)
+  handing: BOOLEAN;  (* polpo: a trap handed on, its handlers not done: a fault now is not handed on again *)
+  tRegs, tFRegs: ARRAY 64 OF LONGINT;  (* polpo: Linux0.Regs and FRegs of that trap: the walk through the frames changes them *)
+  trappedP: Proc;
 
 PROCEDURE WriteChar*(c: CHAR);
 BEGIN
@@ -565,19 +570,115 @@ BEGIN
   END;
 END DefaultTrapHandler;
 
+(* polpo: the report of a stack overflow, written on the alternate stack to fd 2 with no memory of the heap *)
+PROCEDURE ErrStr(s: ARRAY OF CHAR);
+  VAR n, r: LONGINT;
+BEGIN
+  n := 0; WHILE (n < LEN(s)) & (s[n] # 0X) DO INC(n) END;
+  IF n > 0 THEN r := Linux0.Write0(2, SYSTEM.ADR(s[0]), n) END
+END ErrStr;
+
+PROCEDURE ErrLn;
+  VAR c: CHAR; r: LONGINT;
+BEGIN
+  c := 0AX; r := Linux0.Write0(2, SYSTEM.ADR(c), 1)
+END ErrLn;
+
+PROCEDURE ErrInt(x: LONGINT);
+  VAR d: ARRAY 12 OF CHAR; i, k: LONGINT;
+BEGIN
+  IF x < 0 THEN ErrStr("-"); x := -x END;
+  i := 0; REPEAT d[i] := CHR(ORD("0") + x MOD 10); x := x DIV 10; INC(i) UNTIL x = 0;
+  k := 0; WHILE k < i DIV 2 DO d[11] := d[k]; d[k] := d[i-1-k]; d[i-1-k] := d[11]; INC(k) END;
+  d[i] := 0X; ErrStr(d)
+END ErrInt;
+
+(* polpo: the report names the procedure of the trap only: the frames are found from the stack pointer, which may
+  lie in memory that cannot be read *)
+PROCEDURE ReportOverflow(trap, pc: LONGINT);
+  VAR mod: Module; refpos, ofs, k: LONGINT; name: ARRAY 64 OF CHAR;
+BEGIN
+  ErrLn; ErrStr("TRAP "); ErrInt(trap); ErrStr(": stack overflow"); ErrLn;
+  mod := GetMod(pc);
+  IF mod # NIL THEN
+    ofs := pc - mod.cb; name[0] := 0X;
+    IF (mod.refs # NIL) & (LEN(mod.refs^) > 0) THEN
+      refpos := FindProcU(mod.refs, ofs, TRUE);
+      IF refpos >= 0 THEN
+        k := 0;
+        WHILE (refpos < LEN(mod.refs^)) & (mod.refs[refpos] # 0X) & (k < LEN(name) - 1) DO
+          name[k] := mod.refs[refpos]; INC(refpos); INC(k)
+        END;
+        name[k] := 0X
+      END
+    END;
+    ErrStr("  "); ErrStr(mod.name);
+    IF name = "$$" THEN ErrStr(" (module body)") ELSIF name # "" THEN ErrStr("."); ErrStr(name) END;
+    ErrStr("  pc "); ErrInt(ofs); ErrLn
+  END
+END ReportOverflow;
+
+(* polpo: a fault next to the stack pointer: the stack has no room left *)
+PROCEDURE IsOverflow(page, sp: LONGINT): BOOLEAN;
+  VAR d: LONGINT;
+BEGIN
+  d := page - sp;  (* the addresses of a 32-bit stack can be negative numbers: their difference is right *)
+  RETURN ~((page >= 0) & (page < 4096)) & (d >= -4096) & (d < 1000000H)  (* the first page: a NIL reference *)
+END IsOverflow;
+
+(* polpo: the registers of a trap handed on: kept (store), or given back to Linux0 *)
+PROCEDURE Regs(store: BOOLEAN);
+BEGIN
+  IF store THEN
+    SYSTEM.MOVE(SYSTEM.ADR(Linux0.Regs), SYSTEM.ADR(tRegs), LEN(Linux0.Regs) * 4);
+    SYSTEM.MOVE(SYSTEM.ADR(Linux0.FRegs), SYSTEM.ADR(tFRegs), LEN(Linux0.FRegs) * 4)
+  ELSE
+    SYSTEM.MOVE(SYSTEM.ADR(tRegs), SYSTEM.ADR(Linux0.Regs), LEN(Linux0.Regs) * 4);
+    SYSTEM.MOVE(SYSTEM.ADR(tFRegs), SYSTEM.ADR(Linux0.FRegs), LEN(Linux0.FRegs) * 4)
+  END
+END Regs;
+
+(* polpo: a SIGSEGV handled on the alternate stack that was no overflow goes on here, below the frames of the trap, as
+  without the alternate stack: the trap handlers, then the loop *)
+PROCEDURE Trapped;
+BEGIN
+  IF (defaulttraphandler # NIL) THEN Regs(FALSE); defaulttraphandler(tTrap, tSp, tPc, tPage) END;
+  IF (traphandler # NIL) & (traphandler # defaulttraphandler) THEN Regs(FALSE); traphandler(tTrap, tSp, tPc, tPage) END;
+  handing := FALSE;
+  IF loop = NIL THEN Terminate; Linux0.Exit0(2) END;
+  SYSTEM.PUTREG(Linux0.SP, StackOrg);
+  loop
+END Trapped;
+
+(* polpo: the alternate stack of the handler of SIGSEGV, so that an overflow of a stack still finds a stack *)
+PROCEDURE InitAltStack;
+  CONST Size = 10000H;
+  VAR a, r: LONGINT;
+BEGIN
+  a := Linux0.Mmap20(0, Size, 3, Linux0.MAPPRIVATE + Linux0.MAPANONYMOUS, 0, 0);
+  IF (a < 0) & (a > -4096) THEN RETURN END;
+  r := Linux0.SetAltStack(a, Size);
+  IF r = 0 THEN altLo := a; altHi := a + Size END
+END InitAltStack;
+
 PROCEDURE SignalHandler;
 CONST IMM12=1000H; IMM20=100000H;
 VAR trap, j, adr: LONGINT; sinfo: Linux0.SigInfo; SC: Linux0.SigContext;  (* ARMv7 finds SC by the size of this frame: no more variables *)
 BEGIN
   SYSTEM.GETREG( Linux0.ARI, trap);  (* trap is 1st parameter in REG 0; Attention: might be overwritten by SignalHandler!*)
   IF Linux0.ARCH=ARMv7 THEN
-    SYSTEM.GETREG( Linux0.SP, j); SC:=SYSTEM.VAL(Linux0.SigContext, j+64);  (* sc is on stack, distance is stack directly before SignalHandler *)
+    IF trap = Linux0.SIGSEGV THEN  (* polpo: SA_SIGINFO: the rt frame, siginfo (128 bytes), then the ucontext *)
+      SYSTEM.GETREG( Linux0.SP, j); sinfo:=SYSTEM.VAL(Linux0.SigInfo, j+64); SC:=SYSTEM.VAL(Linux0.SigContext, j+64+128)
+    ELSE
+      SYSTEM.GETREG( Linux0.SP, j); SC:=SYSTEM.VAL(Linux0.SigContext, j+64);  (* sc is on stack, distance is stack directly before SignalHandler *)
+    END
   ELSIF Linux0.ARCH=M68K THEN  (* polpo: signal, siginfo and ucontext on the stack, as for a C function *)
     SYSTEM.GETREG( Linux0.FP, j); SYSTEM.GET( j + 8, trap); SYSTEM.GET( j + 12, sinfo); SYSTEM.GET( j + 16, SC)
   ELSE
     SYSTEM.GETREG( Linux0.ARI+1, sinfo);  (* siginfo is 2nd parameter *)
     SYSTEM.GETREG( Linux0.ARI+2, SC);  (* sigcontext is 3rd parameter of handler *)
   END;
+  tSig := trap;  (* polpo: the number of the signal *)
   INC( siglevel);
   IF (Linux0.ARCH=MIPS) OR (Linux0.ARCH=MIPSBE) OR (Linux0.ARCH=M68K) THEN adr:=sinfo.adr ELSE adr:=0 END;
   WriteHex( trap, 6);    trap:=SigTab[ trap];  WriteHex( trap, 9);
@@ -628,11 +729,24 @@ BEGIN
   END;
 
   Linux0.CopyRegs(SC); 
-  IF (defaulttraphandler # NIL) THEN defaulttraphandler( trap, Linux0.Regs[ Linux0.SP], SC.pc, adr ) END;
-  IF inGC THEN Halt("Trap in GC", trap); (* Linux0.Exit0(1);*) END;
+  SYSTEM.GETREG(Linux0.SP, hsp);
+  IF (altLo # 0) & (hsp >= altLo) & (hsp < altHi) & (tSig = Linux0.SIGSEGV) THEN  (* polpo: on the alternate stack *)
+    IF inGC THEN Halt("Trap in GC", trap) END;
+    IF handing THEN handing := FALSE; ErrLn; ErrStr("TRAP "); ErrInt(trap); ErrStr(" while handling a trap"); ErrLn
+    ELSIF IsOverflow(Linux0.FaultAdr(sinfo, SC), Linux0.Regs[Linux0.SP]) THEN ReportOverflow(trap, SC.pc)
+    ELSE  (* the handlers run below the frames of the trap, in Trapped *)
+      tTrap := trap; tSp := Linux0.Regs[Linux0.SP]; tPc := SC.pc; tPage := adr; Regs(TRUE);
+      SC.regs[Linux0.SP*Linux0.RegDist + Linux0.RegOff] := (tSp - 1024) DIV 16 * 16;
+      SC.pc := SYSTEM.VAL(LONGINT, trappedP); handing := TRUE;
+      DEC(siglevel); RETURN
+    END
+  ELSE
+    IF (defaulttraphandler # NIL) THEN defaulttraphandler( trap, Linux0.Regs[ Linux0.SP], SC.pc, adr ) END;
+    IF inGC THEN Halt("Trap in GC", trap); (* Linux0.Exit0(1);*) END;
 
-  Linux0.CopyRegs(SC); 
-  IF (traphandler # NIL) & (traphandler#defaulttraphandler) THEN traphandler( trap, Linux0.Regs[Linux0.SP], SC.pc, adr ) END;  (* was: handler |trap 16: Disk full *)
+    Linux0.CopyRegs(SC); 
+    IF (traphandler # NIL) & (traphandler#defaulttraphandler) THEN traphandler( trap, Linux0.Regs[Linux0.SP], SC.pc, adr ) END;  (* was: handler |trap 16: Disk full *)
+  END;
 
   IF trap=MAX(INTEGER) THEN INC(SC.pc, 4);  (* ! *)  (* polpo: on the 68020 too, SC.pc is the TRAPcc.W (4 bytes) *)
   ELSE
@@ -1649,6 +1763,7 @@ BEGIN
   err:=Linux0.SetSignal(Linux0.SIGFPE, SignalHandler);
   err:=Linux0.SetSignal(Linux0.SIGSEGV, SignalHandler);
   err:=Linux0.SetSignal(Linux0.SIGTRAP, SignalHandler);  (* polpo: HALT on MIPS (it ended loksh: uncaught) *)
+  trappedP := Trapped; InitAltStack;  (* polpo *)
 (*  err:=SetSignal(SIGPIPE, SignalHandler);*)
 
   err:= Linux0.SetSignal(Linux0.SIGCONT, SYSTEM.VAL( Linux0.Proc, 1));
