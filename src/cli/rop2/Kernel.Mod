@@ -216,6 +216,8 @@ VAR
   traphandler, defaulttraphandler: TrapHandler;
   loop: Proc;
   SigTab: ARRAY 32 OF LONGINT;
+  stackHook*: PROCEDURE (sp, org: LONGINT);  (** polpo: set by Coroutines: GC then leaves the stacks to it, and it
+    marks the used part of each with MarkStack; sp is the stack pointer of GC, org the top of the main stack *)
 
 PROCEDURE WriteChar*(c: CHAR);
 BEGIN
@@ -1028,6 +1030,13 @@ BEGIN
     END
   END
 END Candidate;
+
+(** polpo: the words from lo up to hi as possible pointers; only from stackHook, during GC *)
+PROCEDURE MarkStack*(lo, hi: LONGINT);
+VAR p: LONGINT;
+BEGIN
+  WHILE lo < hi DO SYSTEM.GET(lo, p); Candidate(p); INC(lo, 4) END
+END MarkStack;
     
 PROCEDURE FinalizeObjs;
   VAR n, prev: FinObj;
@@ -1086,11 +1095,11 @@ BEGIN
         register that no procedure on the way here had saved was not seen, its object freed *)
       Linux0.StoreRegs(SYSTEM.ADR(regs[0]));
       SYSTEM.GETREG( Linux0.SP, sp);  (* was SYSTEM.ESP *)
-      ASSERT(sp <= StackOrg);
-
       nofcand := 0;
-      WHILE sp < StackOrg DO
-        SYSTEM.GET(sp, p); Candidate(p); INC(sp, 4)
+      IF stackHook # NIL THEN stackHook(sp, StackOrg)  (* polpo: the stacks of Coroutines *)
+      ELSE
+        ASSERT(sp <= StackOrg);
+        MarkStack(sp, StackOrg)
       END;
       IF nofcand > 0 THEN CheckCandidates END
     END;

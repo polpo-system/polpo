@@ -201,6 +201,8 @@ VAR
 
   tracefd, siglevel: LONGINT;
   startTime: Timeval;
+  stackHook*: PROCEDURE (sp, org: LONGINT);  (** polpo: set by Coroutines: GC then leaves the stacks to it, and it
+    marks the used part of each with MarkStack; sp is the stack pointer of GC, org the top of the main stack *)
 
 (** -- Low-level tracing support -- *)
 (** WriteChar - Write a character to the trace output *)
@@ -890,6 +892,13 @@ BEGIN
     END
   END
 END Candidate;
+
+(** polpo: the words from lo up to hi as possible pointers; only from stackHook, during GC *)
+PROCEDURE MarkStack*(lo, hi: LONGINT);
+VAR p: LONGINT;
+BEGIN
+  WHILE lo < hi DO SYSTEM.GET(lo, p); Candidate(p); INC(lo, 4) END
+END MarkStack;
     
 PROCEDURE FinalizeObjs;
   VAR n, prev: FinObj;
@@ -942,11 +951,11 @@ BEGIN
       (* check stack *)
     IF GCstack THEN
       SYSTEM.GETREG( 13, sp);  (* was SYSTEM.ESP *)
-      ASSERT(sp <= Linux0.StackOrg);
-
       nofcand := 0;
-      WHILE sp < Linux0.StackOrg DO
-        SYSTEM.GET(sp, p); Candidate(p); INC(sp, 4)
+      IF stackHook # NIL THEN stackHook(sp, Linux0.StackOrg)  (* polpo: the stacks of Coroutines *)
+      ELSE
+        ASSERT(sp <= Linux0.StackOrg);
+        MarkStack(sp, Linux0.StackOrg)
       END;
       IF nofcand > 0 THEN CheckCandidates END
     END;
