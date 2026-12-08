@@ -252,7 +252,7 @@ polpo's.
 
 A command can stop early in two ways. Someone stops it: Ctrl+C in the terminal where loksh runs,
 or in the desktop Ctrl+Pause (Break) or Ctrl+Alt+C. Or it traps: a NIL pointer, an index out of
-range, a failed ASSERT, HALT(n), a division by zero.
+range, a failed ASSERT, HALT(n), a division by zero, a stack that overflows.
 
 (Note: the desktop notices Ctrl+Pause and Ctrl+Alt+C when the command reads the keyboard or the
 clock, through Input.Available, Input.Read or Oberon.Time. A loop that does neither can only be
@@ -274,6 +274,20 @@ each with its pc in the code of its module, and the command that finds the state
 and the shell prints
 
     loksh: the command stopped (Ctrl+C or a trap; Kernel.Log has the registers)
+
+A stack that overflows (recursion without end, or very large local variables) is reported by the kernel
+itself, on the standard error in the console and in the desktop: there is no stack left for the
+usual handler, so the kernel runs on a stack of its own for the signal and writes
+
+    TRAP -4: stack overflow
+      Test.Recurse  pc 152
+      Test.Recurse  pc 206
+      Test.Recurse  pc 206
+      ...
+
+and the command stops as after any trap. The number is that of the memory fault on the port. On x86
+and ARM the report lists up to 16 procedures; on the other ports it names only the procedure in
+which the stack ran out.
 
 Compiling with /f and a pc writes no object; the compiler names the line and column of the
 statement whose code holds the pc:
@@ -436,7 +450,7 @@ collector scans the stack of every coroutine, so a pointer that only a waiting c
 local variable keeps its object. A trap in a coroutine ends it; in the shell and in the desktop
 main goes on as after any trap. The stacks lie outside the heap and are given back when a coroutine
 ends. Below each stack is a page that cannot be touched: a coroutine that needs more stack than it
-got stops loksh there instead of writing over other memory.
+got stops there with a stack overflow, the trap ends it, and main goes on.
 
 ## Windows of their own
 
