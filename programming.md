@@ -445,12 +445,73 @@ cannot be transferred to again.
 Only one coroutine runs at a time, and control changes only where Transfer or Start is called.
 Coroutines share the variables of their modules without locks: between two changes nothing else
 runs. A coroutine that waits for something, such as data from a socket, must not block in the
-system call: it checks without waiting and transfers to another coroutine meanwhile. The garbage
+system call: it checks without waiting and transfers to another coroutine meanwhile (Channels, in the
+next section, does this for the coroutines it starts). The garbage
 collector scans the stack of every coroutine, so a pointer that only a waiting coroutine holds in a
 local variable keeps its object. A trap in a coroutine ends it; in the shell and in the desktop
 main goes on as after any trap. The stacks lie outside the heap and are given back when a coroutine
 ends. Below each stack is a page that cannot be touched: a coroutine that needs more stack than it
 got stops there with a stack overflow, the trap ends it, and main goes on.
+
+## Channels
+
+Channels (base package channels) lets coroutines work together the way goroutines and channels do
+in Go. Spawn(c, P, size) starts P(c) on a coroutine of its own, which first runs when the running
+coroutine waits. A channel made with New(cap) holds up to cap values: Send waits while it is full,
+Receive waits while it is empty, and with cap 0 a sender waits until a receiver takes the value.
+A value is a whole number (SendInt, ReceiveInt) or a pointer to an extension of Channels.MsgDesc
+(Send, Receive). Close ends a channel: Receive gets the values left in it, then FALSE. The coroutine
+of the command, main, takes part like the others, and while it waits the spawned ones run. Squares
+with a channel:
+
+    MODULE Squares2;
+    IMPORT Coroutines, Channels, Out;
+
+    TYPE Counter = POINTER TO RECORD (Coroutines.CorDesc) out: Channels.Channel END;
+
+    PROCEDURE Count(me: Coroutines.Coroutine);
+      VAR i: LONGINT;
+    BEGIN
+      FOR i := 1 TO 5 DO Channels.SendInt(me(Counter).out, i * i) END;
+      Channels.Close(me(Counter).out)
+    END Count;
+
+    PROCEDURE Run*;
+      VAR c: Counter; x: LONGINT;
+    BEGIN
+      NEW(c); c.out := Channels.New(0); Channels.Spawn(c, Count, 0);
+      WHILE Channels.ReceiveInt(c.out, x) DO Out.Int(x, 4) END;
+      Out.Ln
+    END Run;
+
+    END Squares2.
+
+The extension of Coroutines.CorDesc carries what the spawned coroutine needs, here its channel.
+
+Select waits for the first of several cases. Clear(s) empties a Channels.Selection, AddReceive(s,
+c), AddSend(s, c, m), AddSendInt(s, c, x), AddRead(s, fd), AddWrite(s, fd) and AddTimeout(s, ms) add
+cases, numbered from 0 in that order, and Select(s, TRUE) returns the number of the case taken; a
+receive case leaves what it got in s.value, s.msg and s.ok. When several cases can go on, each gets
+its turn. Select(s, FALSE) returns -1 at once if no case can go on. A case on the channel NIL never
+comes, which switches a case off.
+
+    Channels.Clear(s); Channels.AddReceive(s, answers); Channels.AddTimeout(s, 1000);
+    IF Channels.Select(s, TRUE) = 0 THEN Out.Int(s.value, 0) ELSE Out.String("no answer") END
+
+Sleep(ms) waits ms milliseconds and Yield lets the coroutines that are ready run first. WaitRead(fd,
+ms) and WaitWrite(fd, ms) wait until a file descriptor (a socket, the terminal) can be read or
+written, at most ms milliseconds (no limit below 0). Meanwhile the other coroutines run; when none is
+ready, loksh waits in one select call for all the descriptors and times.
+
+Wait lets main wait until every spawned coroutine has ended. A command that returns without Wait
+leaves its coroutines where they are, and they go on whenever a later command in the same loksh waits
+in Channels. When every coroutine waits for a channel and none for a time or a descriptor, nothing
+can happen any more: Channels writes "deadlock" and stops the command with a trap. A send on a closed
+channel and a second Close stop it too. After any stop (Ctrl+C, a trap in main or in a spawned
+coroutine) the spawned coroutines are dropped and their stacks given back.
+
+The coroutines take turns in one Linux process and never run at the same time, so they share module
+variables without locks. Work for several processor cores needs several loksh processes.
 
 ## Windows of their own
 
