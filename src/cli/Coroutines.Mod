@@ -149,6 +149,18 @@ BEGIN
 	END
 END Transfer;
 
+(** Discard - polpo: give back the stack of a coroutine that is not running; it cannot be transferred to again *)
+
+PROCEDURE Discard*(me: Coroutine);
+BEGIN
+	Check;
+	IF (me = cur) OR (me = main) THEN HALT(100) END;
+	IF me.state # Ended THEN
+		IF me.state = Started THEN Remove(me) END;
+		me.state := Ended; Unmap(me)
+	END
+END Discard;
+
 BEGIN
 	NEW(main); main.state := Started; cur := main;
 	Kernel.stackHook := Scan
