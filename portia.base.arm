@@ -8,6 +8,7 @@ portia 0.1.0
 polpo-tools 0.1.0
 program 0.1.0
 voc-compat 0.1.0
+coroutines 0.1.0
 zlib 0.1.0
 gzip 0.1.0
 tar 0.1.0
