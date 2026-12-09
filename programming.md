@@ -511,7 +511,64 @@ channel and a second Close stop it too. After any stop (Ctrl+C, a trap in main o
 coroutine) the spawned coroutines are dropped and their stacks given back.
 
 The coroutines take turns in one Linux process and never run at the same time, so they share module
-variables without locks. Work for several processor cores needs several loksh processes.
+variables without locks. A coroutine runs until it waits or yields: a loop that never waits keeps the
+others from running. Work for several processor cores needs several loksh processes, joined by the
+links of the next section.
+
+## Processes
+
+Pipes (base package pipes) carries channels between loksh processes. A Pipes.Link has two channels:
+what this process sends to out arrives, in order, at in of the other process, and closing out closes
+the other side's in, as does the end of the other process. Whole numbers (SendInt) cross, and
+Pipes.Data messages, which hold bytes: Pipes.String("text") makes one and Pipes.GetString(d, s) reads
+it back. Other messages cannot cross. Two spawned coroutines of the link carry the values, so a
+coroutine that waits for a link lets the others run, and Select works on the channels of a link as on
+any others.
+
+Pipes.Start(P, cap) makes a new process, a copy of this one made with fork, which runs P(l) with a
+link l to this one and ends when P returns; each channel of the link holds cap values. Pipes.Wait(l)
+closes out, waits until the process has ended and returns its exit status: 0 when P returned, 2 after
+a trap or Ctrl+C. Here four processes add up ranges of numbers at the same time:
+
+    MODULE Sums;
+    IMPORT Channels, Pipes, Out;
+
+    PROCEDURE Add(l: Pipes.Link);  (* in the new process *)
+      VAR a, b, s: LONGINT;
+    BEGIN
+      IF Channels.ReceiveInt(l.in, a) & Channels.ReceiveInt(l.in, b) THEN
+        s := 0; WHILE a <= b DO INC(s, a); INC(a) END;
+        Channels.SendInt(l.out, s)
+      END
+    END Add;
+
+    PROCEDURE Run*;
+      VAR w: ARRAY 4 OF Pipes.Link; i, x, sum: LONGINT;
+    BEGIN
+      FOR i := 0 TO 3 DO
+        w[i] := Pipes.Start(Add, 0);
+        Channels.SendInt(w[i].out, i * 10000 + 1); Channels.SendInt(w[i].out, (i + 1) * 10000)
+      END;
+      sum := 0;
+      FOR i := 0 TO 3 DO
+        IF Channels.ReceiveInt(w[i].in, x) THEN INC(sum, x) END;
+        IF Pipes.Wait(w[i]) # 0 THEN Out.String("a process failed"); Out.Ln END
+      END;
+      Out.Int(sum, 0); Out.Ln
+    END Run;
+
+    END Sums.
+
+The new process has the modules of this one, with the same values in their variables, but none of
+the coroutines spawned here and no link other than its own. Only main can call Start.
+
+Pipes.Std(cap) is the link over the standard input and output, for loksh commands joined in a shell:
+
+    loksh PipesTest.Send 1000 | loksh PipesTest.Receive
+
+Out writes to the standard error from then on, so that its text does not mix with the values. A
+command that sends ends with Pipes.Close(l), which closes out and waits until everything has been
+written.
 
 ## Windows of their own
 
