@@ -1,5 +1,5 @@
 MODULE Channels;  (** polpo: channels between coroutines, as in Go: Spawn, Send, Receive, Close, Select, Sleep, and
-  waiting for file descriptors *)
+  waiting for file descriptors and for conditions *)
 
 (* The coroutines started with Spawn (module Coroutines) take turns: one runs until it waits (for a channel, a time or a
   file descriptor) or yields, then the next ready one runs. The main coroutine, the one that runs the command, takes
@@ -21,6 +21,8 @@ IMPORT SYSTEM, Kernel, Linux0, Coroutines, Oberon0, Out;
 CONST
   MaxCases* = 16;  (** cases of a Selection at most *)
   RecvCase = 1; SendCase = 2; ReadCase = 3; WriteCase = 4; TimeCase = 5;  (* kinds of cases *)
+  CondCase = 6; CondFd = 7; CondTime = 8;  (* a condition case: in the queue of its condition, waiting for its
+    descriptor, for its next test *)
   MaxFd = 1024;  (* file descriptors are waited for with select *)
 
 TYPE
@@ -32,6 +34,17 @@ TYPE
   Waiter = POINTER TO WaiterDesc;
   Ints = POINTER TO ARRAY OF LONGINT;
   Msgs = POINTER TO ARRAY OF Msg;
+
+  Condition* = POINTER TO ConditionDesc;
+  Test* = PROCEDURE (c: Condition): BOOLEAN;
+
+  (** something a coroutine can wait for: an extension of ConditionDesc, set up with InitCondition *)
+  ConditionDesc* = RECORD
+    test: Test;  (* NIL: Signal alone, or its descriptor or period, lets the waiters go on *)
+    fd, period: LONGINT;  (* the descriptor (-1: none), the milliseconds between two tests (0: none) *)
+    write, init: BOOLEAN;
+    first, last: Waiter  (* the cases waiting for it *)
+  END;
 
   Channel* = POINTER TO ChannelDesc;
   ChannelDesc* = RECORD
@@ -62,6 +75,7 @@ TYPE
     case, kind, int, fd, time: LONGINT;
     msg: Msg;  (* int and msg: the value of a send case *)
     ch: Channel;
+    cond: Condition;
     next: Waiter;  (* in its queue *)
     also: Waiter  (* the next case of the same Blocked *)
   END;
@@ -71,6 +85,7 @@ TYPE
     kind, fd, int: ARRAY MaxCases OF LONGINT;
     ch: ARRAY MaxCases OF Channel;
     out: ARRAY MaxCases OF Msg;
+    cond: ARRAY MaxCases OF Condition;
     msg-: Msg;  (** what the receive case taken got *)
     value-: LONGINT;
     ok-: BOOLEAN  (** FALSE: the channel was closed and empty *)
@@ -193,12 +208,25 @@ BEGIN
   WHILE w # NIL DO
     IF w.kind = RecvCase THEN IF w.ch # NIL THEN Unlink(w.ch.recv, w.ch.recvLast, w) END
     ELSIF w.kind = SendCase THEN IF w.ch # NIL THEN Unlink(w.ch.send, w.ch.sendLast, w) END
-    ELSIF w.kind = TimeCase THEN Unlink(times, timesLast, w)
+    ELSIF (w.kind = TimeCase) OR (w.kind = CondTime) THEN Unlink(times, timesLast, w)
+    ELSIF w.kind = CondCase THEN Unlink(w.cond.first, w.cond.last, w)
     ELSE Unlink(fds, fdsLast, w)
     END;
     w := w.also
   END
 END Unwait;
+
+(* does the condition c hold? Without a test it holds whenever it is asked, after its descriptor, its period or Signal *)
+PROCEDURE Holds(c: Condition): BOOLEAN;
+BEGIN
+  RETURN (c.test = NIL) OR c.test(c)
+END Holds;
+
+(* is the case w waiting to write to its descriptor? *)
+PROCEDURE Writes(w: Waiter): BOOLEAN;
+BEGIN
+  RETURN (w.kind = WriteCase) OR (w.kind = CondFd) & w.cond.write
+END Writes;
 
 PROCEDURE ClearFds(VAR rd, wr: Fds);
   VAR i: LONGINT;
@@ -235,7 +263,7 @@ BEGIN
   WHILE w # NIL DO
     IF Pending(w) THEN
       any := TRUE;
-      IF w.kind = ReadCase THEN INCL(rd[w.fd DIV 32], w.fd MOD 32) ELSE INCL(wr[w.fd DIV 32], w.fd MOD 32) END;
+      IF Writes(w) THEN INCL(wr[w.fd DIV 32], w.fd MOD 32) ELSE INCL(rd[w.fd DIV 32], w.fd MOD 32) END;
       IF w.fd >= max THEN max := w.fd + 1 END
     END;
     w := w.next
@@ -247,13 +275,19 @@ BEGIN
   w := fds;
   WHILE w # NIL DO
     n := w.next;
-    IF Pending(w) & FdReady(w.fd, w.kind = WriteCase, r, rd, wr) THEN Unlink(fds, fdsLast, w); Complete(w) END;
+    IF Pending(w) & FdReady(w.fd, Writes(w), r, rd, wr) & ((w.kind # CondFd) OR Holds(w.cond)) THEN
+      Unlink(fds, fdsLast, w); Complete(w)
+    END;
     w := n
   END;
   now := Kernel.GetTimer(); w := times;
   WHILE w # NIL DO
     n := w.next;
-    IF Pending(w) & (w.time - now <= 0) THEN Unlink(times, timesLast, w); Complete(w) END;
+    IF Pending(w) & (w.time - now <= 0) THEN
+      IF (w.kind # CondTime) OR Holds(w.cond) THEN Unlink(times, timesLast, w); Complete(w)
+      ELSE w.time := now + w.cond.period  (* tested again after its period *)
+      END
+    END;
     w := n
   END;
   RETURN TRUE
@@ -396,7 +430,7 @@ PROCEDURE Add(VAR s: Selection; kind: LONGINT; c: Channel; fd, x: LONGINT; m: Ms
 BEGIN
   IF s.n = MaxCases THEN Fail("more than MaxCases cases") END;
   IF ((kind = ReadCase) OR (kind = WriteCase)) & ((fd < 0) OR (fd >= MaxFd)) THEN Fail("file descriptor out of range") END;
-  s.kind[s.n] := kind; s.ch[s.n] := c; s.fd[s.n] := fd; s.int[s.n] := x; s.out[s.n] := m;
+  s.kind[s.n] := kind; s.ch[s.n] := c; s.fd[s.n] := fd; s.int[s.n] := x; s.out[s.n] := m; s.cond[s.n] := NIL;
   INC(s.n)
 END Add;
 
@@ -437,6 +471,40 @@ BEGIN
   Add(s, TimeCase, NIL, ms, 0, NIL)
 END AddTimeout;
 
+(** InitCondition: c is tested by test (NIL: it holds whenever it is asked); its waiters test it again when the
+  descriptor fd (-1: none, else below 1024) can be read (write: written), every period milliseconds (0: not by time),
+  and when Signal(c) is called. A descriptor should be ready only when the test may have changed; the test must not
+  wait in Channels *)
+PROCEDURE InitCondition*(c: Condition; test: Test; fd: LONGINT; write: BOOLEAN; period: LONGINT);
+BEGIN
+  IF fd >= MaxFd THEN Fail("file descriptor out of range") END;
+  IF fd < 0 THEN fd := -1 END;
+  IF period < 0 THEN period := 0 END;
+  c.test := test; c.fd := fd; c.write := write; c.period := period; c.init := TRUE; c.first := NIL; c.last := NIL
+END InitCondition;
+
+(** AddCondition: a case that comes when c holds *)
+PROCEDURE AddCondition*(VAR s: Selection; c: Condition);
+BEGIN
+  IF ~c.init THEN Fail("a condition without InitCondition") END;
+  Add(s, CondCase, NIL, 0, 0, NIL); s.cond[s.n - 1] := c
+END AddCondition;
+
+(** Signal: what c tests may have changed: its waiters test it again, and those for whom it holds go on (without a
+  test, all of them) *)
+PROCEDURE Signal*(c: Condition);
+  VAR w, n: Waiter;
+BEGIN
+  w := c.first;
+  WHILE w # NIL DO
+    n := w.next;
+    IF ~Pending(w) THEN Unlink(c.first, c.last, w)
+    ELSIF Holds(c) THEN Unlink(c.first, c.last, w); Complete(w)
+    END;
+    w := n
+  END
+END Signal;
+
 (* takes case i of s if it can go on now; rd and wr: the descriptors that are ready *)
 PROCEDURE Try(VAR s: Selection; i: LONGINT; VAR rd, wr: Fds): BOOLEAN;
   VAR c: Channel; w: Waiter; j: LONGINT;
@@ -469,6 +537,7 @@ BEGIN
     RETURN FALSE
   ELSIF s.kind[i] = ReadCase THEN RETURN (s.fd[i] MOD 32) IN rd[s.fd[i] DIV 32]
   ELSIF s.kind[i] = WriteCase THEN RETURN (s.fd[i] MOD 32) IN wr[s.fd[i] DIV 32]
+  ELSIF s.kind[i] = CondCase THEN RETURN (s.cond[i].test # NIL) & s.cond[i].test(s.cond[i])
   ELSE RETURN s.fd[i] <= 0
   END
 END Try;
@@ -524,6 +593,18 @@ BEGIN
     IF w.kind = RecvCase THEN IF c # NIL THEN Append(c.recv, c.recvLast, w) END
     ELSIF w.kind = SendCase THEN IF c # NIL THEN Append(c.send, c.sendLast, w) END
     ELSIF w.kind = TimeCase THEN w.time := now + w.fd; Append(times, timesLast, w)
+    ELSIF w.kind = CondCase THEN
+      w.cond := s.cond[i]; Append(w.cond.first, w.cond.last, w);
+      IF w.cond.fd >= 0 THEN  (* and for its descriptor *)
+        w.also := x.cases; x.cases := w;
+        NEW(w); w.wait := x; w.case := i; w.kind := CondFd; w.cond := s.cond[i]; w.fd := w.cond.fd;
+        Append(fds, fdsLast, w)
+      END;
+      IF w.cond.period > 0 THEN  (* and for its next test *)
+        w.also := x.cases; x.cases := w;
+        NEW(w); w.wait := x; w.case := i; w.kind := CondTime; w.cond := s.cond[i];
+        w.time := now + w.cond.period; Append(times, timesLast, w)
+      END
     ELSE Append(fds, fdsLast, w)
     END;
     w.also := x.cases; x.cases := w;
@@ -597,7 +678,9 @@ END Sleep;
 PROCEDURE WaitRead*(fd, ms: LONGINT): BOOLEAN;
   VAR s: Selection;
 BEGIN
-  Clear(s); AddRead(s, fd); IF ms >= 0 THEN AddTimeout(s, ms) END;
+  Clear(s); AddRead(s, fd);
+  IF Select(s, FALSE) = 0 THEN RETURN TRUE END;  (* ready now: before a timeout that is due too *)
+  IF ms >= 0 THEN AddTimeout(s, ms) END;
   RETURN Select(s, TRUE) = 0
 END WaitRead;
 
@@ -605,9 +688,21 @@ END WaitRead;
 PROCEDURE WaitWrite*(fd, ms: LONGINT): BOOLEAN;
   VAR s: Selection;
 BEGIN
-  Clear(s); AddWrite(s, fd); IF ms >= 0 THEN AddTimeout(s, ms) END;
+  Clear(s); AddWrite(s, fd);
+  IF Select(s, FALSE) = 0 THEN RETURN TRUE END;
+  IF ms >= 0 THEN AddTimeout(s, ms) END;
   RETURN Select(s, TRUE) = 0
 END WaitWrite;
+
+(** WaitFor: waits up to ms milliseconds (below 0: as long as it takes) until c holds; FALSE after ms *)
+PROCEDURE WaitFor*(c: Condition; ms: LONGINT): BOOLEAN;
+  VAR s: Selection;
+BEGIN
+  Clear(s); AddCondition(s, c);
+  IF Select(s, FALSE) = 0 THEN RETURN TRUE END;
+  IF ms >= 0 THEN AddTimeout(s, ms) END;
+  RETURN Select(s, TRUE) = 0
+END WaitFor;
 
 BEGIN
   NEW(main); main.cor := Coroutines.main; cur := main
