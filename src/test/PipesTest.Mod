@@ -1,6 +1,6 @@
 MODULE PipesTest;  (** loksh PipesTest.Run: links to processes made with Pipes.Start: numbers there and back, Data, 100 KB
   of Data, four processes at once with Select, a trap, an exit status, values to a process that has ended, the child
-  without the coroutines of its parent, coroutines of the parent running while it waits.
+  without the coroutines of its parent, coroutines of the parent running while it waits, Exited in a Select.
   A pipeline of two loksh: loksh PipesTest.Send 1000 | loksh PipesTest.Receive *)
 
 IMPORT SYSTEM, Linux0, Out, In, Coroutines, Channels, Pipes;
@@ -84,6 +84,13 @@ BEGIN
   Channels.Sleep(200); Channels.SendInt(l.out, 1)
 END Slow;
 
+(* until its in is closed *)
+PROCEDURE Linger(l: Pipes.Link);
+  VAR x: LONGINT;
+BEGIN
+  WHILE Channels.ReceiveInt(l.in, x) DO END
+END Linger;
+
 (* in the parent: counts every 10 ms until stop is closed *)
 PROCEDURE Tick(me: Coroutines.Coroutine);
   VAR s: Channels.Selection;
@@ -145,6 +152,19 @@ BEGIN
   ok := Channels.ReceiveInt(l.in, x) & (Pipes.Wait(l) = 0);
   Channels.Close(t.stop); Channels.Wait;
   Check("coroutines run while main waits for a process", ok & (ticks >= 5));
+  l := Pipes.Start(Slow, 0);
+  Channels.Clear(s); Channels.AddReceive(s, l.in); Channels.AddCondition(s, Pipes.Exited(l));
+  Channels.AddTimeout(s, 5000);
+  i := Channels.Select(s, TRUE);
+  IF i = 1 THEN ok := Channels.ReceiveInt(l.in, x) & (x = 1)  (* the end came first: the value still comes *)
+  ELSE ok := (i = 0) & s.ok & (s.value = 1)
+  END;
+  Check("Exited in a Select with the values of the link", ok);
+  Check("the end of the process", Channels.WaitFor(Pipes.Exited(l), 5000) & (Pipes.Wait(l) = 0));
+  l := Pipes.Start(Linger, 0);
+  Check("a process that runs on has not ended after 100 ms", ~Channels.WaitFor(Pipes.Exited(l), 100));
+  Pipes.Close(l);
+  Check("it ends when its link is closed", Channels.WaitFor(Pipes.Exited(l), 5000) & (Pipes.Wait(l) = 0));
   Out.String("PipesTest: "); Out.Int(checks, 0); Out.String(" checks, "); Out.Int(failed, 0);
   Out.String(" failed"); Out.Ln
 END Run;
