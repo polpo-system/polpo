@@ -992,6 +992,23 @@ END PutTrap;
     thisProc := pc; INC(pc, MaxEntryCode); curshiftx := shiftx
   END Enter;
   
+  (* polpo: after the stack pointer went down by n bytes, more than a page: one word in every page of the frame is
+    written, from the top down, then the one at the stack pointer, so that an overflow meets the pages below a coroutine
+    stack that cannot be touched before any store reaches memory beyond them. T0 and T2 are free at the entry *)
+  PROCEDURE Probe(n: LONGINT);
+    VAR hi, loop: LONGINT;
+  BEGIN
+    hi := ASH(n + 800H, -12);
+    PutU(LUI, T0, hi); PutI(ADDI, T0, T0, n - ASH(hi, 12)); PutR(ADD, T0, T0, SP);  (* the stack pointer before *)
+    PutU(LUI, T2, 1);  (* 4096 *)
+    loop := pc;
+    PutR(SUB, T0, T0, T2);
+    PutSB(BGEU, SP, T0, 3);  (* at or below the stack pointer: done *)
+    PutS(SW, 0, T0, 0);
+    PutUJ(JAL, 0, loop - pc);
+    PutS(SW, 0, SP, 0)
+  END Probe;
+
   PROCEDURE Exit*(proc: OPT.Object; VAR calleeUsed: RegSet; VAR pcOffset: INTEGER);
     VAR i, j, savedPC, shift: INTEGER; sp, fp, y, r3, sl: Item;
         instr, spdisp, offset, varSize, calleeSize, dummy: LONGINT;
@@ -1037,6 +1054,7 @@ END PutTrap;
     IF ~NoFP & (spdisp >= 800H) THEN y.mode := Reg; y.reg := T1; Move(y, sp, LInt)
     END ;
     y.mode := Con; y.offset := spdisp; Add(sp, y, SP, TRUE);
+    IF spdisp > 4096 THEN Probe(spdisp) END ;  (* polpo *)
     IF dynArrCopied THEN offset := 0 ELSE offset := callArea END ;
     SaveRegs(saveR, saveF, offset, dummy);
     IF ~NoFP THEN

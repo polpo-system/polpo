@@ -1033,6 +1033,23 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     thisProc := pc; INC(pc, MaxEntryCode); curshiftx := shiftx
   END Enter;
 
+  (* polpo: after the stack pointer went down by n bytes, more than a page: one word in every page of the frame is
+    written, from the top down, then the one at the stack pointer, so that an overflow meets the pages below a coroutine
+    stack that cannot be touched before any store reaches memory beyond them. T0 is free at the entry; what is stored
+    does not matter *)
+  PROCEDURE Probe(n: LONGINT);
+    VAR hi, loop: LONGINT;
+  BEGIN
+    hi := ASH(n + 8000H, -16);
+    PutD(ADDIS, T0, 0, hi); PutD(ADDI, T0, T0, n - ASH(hi, 16)); PutR(ADD, T0, T0, SP);  (* the stack pointer before *)
+    loop := pc;
+    PutD(ADDI, T0, T0, -4096);
+    PutCmp(TRUE, SP, T0); PutBC(BGEU, 3);  (* at or below the stack pointer: done *)
+    PutD(STW, T0, T0, 0);
+    Put(SetLI(B, loop - pc));
+    PutD(STW, T0, SP, 0)
+  END Probe;
+
   PROCEDURE Exit*(proc: OPT.Object; VAR calleeUsed: RegSet; VAR pcOffset: INTEGER);
     VAR i, j, savedPC, shift: INTEGER; sp, fp, y: Item;
         instr, spdisp, offset, varSize, calleeSize, dummy: LONGINT;
@@ -1078,6 +1095,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     IF ~NoFP & (spdisp >= 8000H) THEN y.mode := Reg; y.reg := T1; Move(y, sp, LInt)
     END ;
     y.mode := Con; y.offset := spdisp; Add(sp, y, SP, TRUE);
+    IF spdisp > 4096 THEN Probe(spdisp) END ;  (* polpo *)
     IF dynArrCopied THEN offset := 0 ELSE offset := callArea END ;
     SaveRegs(saveR, saveF, offset, dummy);
     IF ~NoFP THEN

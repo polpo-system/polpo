@@ -760,7 +760,8 @@ MODULE OBH;    (*NW 7.6.87 / 11.7.93 / as 26.11.98 *)
     OBC.PutDP(OBC.MOV,OBC.FP,0,OBC.SP,0); (* Set new FP *)
     IF mode#OC.Mod THEN
       IF dsize>0 THEN
-        IF clrchk THEN 
+        IF clrchk OR (dsize > 4096) THEN  (* polpo: a frame larger than a page is pushed word by word even with /z, so
+            that an overflow meets the pages below a coroutine stack that cannot be touched *)
           ASSERT(dsize MOD 4 = 0);
           OBE.MakeConstItem(zero,0,OBT.linttyp);
           OBE.MakeConstItem(cnt,dsize DIV 4, OBT.linttyp);

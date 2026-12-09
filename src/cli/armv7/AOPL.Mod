@@ -198,7 +198,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     (* MIPS R2000 = RISC-V implementation restrictions *)
     CodeLength =  32000; (* words *)
     CodeLim = CodeLength - 500;
-    MaxEntryCode = 16;
+    MaxEntryCode = 24;  (* polpo: was 16, before Probe *)
     ConstLength = 16384;  (* strings, reals, type descriptors; conx is an INTEGER (polpo: was 5000) *)
     MaxComs = 128;
     MaxExts = 15;
@@ -1182,6 +1182,22 @@ BEGIN
   END
 END AdjustLink;
   
+  (* polpo: after the stack pointer went down by the n bytes in T0, more than a page: one word in every page of the frame
+    is written, from the top down, then the one at the stack pointer, so that an overflow meets the pages below a
+    coroutine stack that cannot be touched before any store reaches memory beyond them. T1 is free at the entry, T0 is
+    kept for the frame pointer; what is stored does not matter *)
+  PROCEDURE Probe;
+    VAR loop: LONGINT;
+  BEGIN
+    PutR(ADD, T1, SP, T0);  (* the stack pointer before *)
+    loop := pc;
+    PutI(SUBI, T1, T1, 0A01H);  (* 4096 *)
+    PutR(CMP, 0, T1, SP);
+    PutLS(STR - AL + HI, T1, T1, 0);  (* above the stack pointer: written *)
+    PutB(B - AL + HI, loop - pc - pcahead);
+    PutLS(STR, T1, SP, 0)
+  END Probe;
+
   PROCEDURE Exit*(proc: OPT.Object; VAR calleeUsed: RegSet; VAR pcOffset: INTEGER);
     VAR i, j, savedPC, shift: INTEGER; sp, fp, y, sl: Item;
         o2, instr, spdisp, offset, varSize, calleeSize, dummy: LONGINT;
@@ -1227,6 +1243,7 @@ END AdjustLink;
     y.mode := OPT.Con; y.offset := spdisp; 
     IF spdisp>=100H THEN Load(y, T0) END;
     Add(sp, y, SP, TRUE);
+    IF spdisp > 4096 THEN Probe END ;  (* polpo: T0 holds spdisp *)
     IF dynArrCopied THEN offset := 0 ELSE offset := callArea END ;
     SaveRegs(saveR, saveF, offset, dummy);
     IF ~NoFP THEN Add(sp, y, FP, FALSE);  (* y either still const or still in T0 *)

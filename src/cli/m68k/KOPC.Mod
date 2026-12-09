@@ -783,6 +783,15 @@ MODULE KOPC;  (* Copyright (c) Michael Franz, 1989-95 / mf 13.7.94 se 16 Aug 97 
     IF dsize <= 8000H THEN OPL.OpW(4E56H); OPL.OpW(-dsize)  (* LINK.W A6, #-dsize *)
     ELSE OPL.OpW(480EH); OPL.OpL(-dsize)  (* LINK.L A6, #-dsize *)
     END;
+    IF dsize > 4096 THEN  (* polpo: one long word in every page of the frame written, from the top down, then the one at
+        A7, so that an overflow meets the pages below a coroutine stack that cannot be touched before any store reaches
+        memory beyond them *)
+      OPL.OpW(204EH);  (* MOVEA.L A6, A0 *)
+      OPL.OpW(41E8H); OPL.OpW(-4096);  (* loop: LEA -4096(A0), A0 *)
+      OPL.OpW(0B1CFH); OPL.OpW(6304H);  (* CMPA.L A7, A0; BLS.S done *)
+      OPL.OpW(4290H); OPL.OpW(60F4H);  (* CLR.L (A0); BRA.S loop *)
+      OPL.OpW(4297H)  (* done: CLR.L (A7) *)
+    END;
     n := 0;
     IF ptrinit & (dsize > 0) & (proc # NIL) THEN  (* the pointers among the local variables, as in the other ROP2 back ends *)
       var := proc.scope.scope;
