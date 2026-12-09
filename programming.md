@@ -669,6 +669,60 @@ a server sends every client back what it sends, each client on a coroutine of it
 it at once. Oberon0.OnStop (see "When a command is stopped") closes the listening socket after
 Ctrl+C, so that the port is free for the next run.
 
+### Waiting for a condition
+
+Sometimes a coroutine has to wait for a state: the shop has an item, a file has appeared, a process
+has ended. A condition describes such a state for Select. It extends Channels.ConditionDesc with what
+the state needs, and InitCondition(c, test, fd, write, period) gives it a test: a procedure that tells
+whether the condition holds, and that may take what it found, here an item. Its waiters test it
+again when the code that changed the state calls Signal(c), when the file descriptor fd can be read
+(or written, with write; -1 for none), and every period milliseconds (0 for never). AddCondition(s,
+c) adds it to a Selection, and WaitFor(c, ms) waits for it alone:
+
+    MODULE Stock;
+    IMPORT Coroutines, Channels, Out;
+
+    TYPE
+      Shelf = POINTER TO ShelfDesc;
+      ShelfDesc = RECORD (Channels.ConditionDesc) items: LONGINT END;
+      Buyer = POINTER TO RECORD (Coroutines.CorDesc) id: LONGINT END;
+
+    VAR shelf: Shelf;
+
+    PROCEDURE Take(c: Channels.Condition): BOOLEAN;  (* the test: takes an item if there is one *)
+    BEGIN
+      IF c(Shelf).items > 0 THEN DEC(c(Shelf).items); RETURN TRUE END;
+      RETURN FALSE
+    END Take;
+
+    PROCEDURE Buy(me: Coroutines.Coroutine);
+      VAR got: BOOLEAN;
+    BEGIN
+      got := Channels.WaitFor(shelf, 1000);  (* at most a second *)
+      Out.String("buyer "); Out.Int(me(Buyer).id, 0);
+      IF got THEN Out.String(" got an item") ELSE Out.String(" went home") END;
+      Out.Ln
+    END Buy;
+
+    PROCEDURE Run*;
+      VAR i: LONGINT; b: Buyer;
+    BEGIN
+      NEW(shelf); shelf.items := 0; Channels.InitCondition(shelf, Take, -1, FALSE, 0);
+      FOR i := 1 TO 3 DO NEW(b); b.id := i; Channels.Spawn(b, Buy, 0) END;
+      Channels.Sleep(100);
+      shelf.items := 2; Channels.Signal(shelf);  (* two items come *)
+      Channels.Wait
+    END Run;
+
+    END Stock.
+
+Stock.Run writes "buyer 1 got an item", "buyer 2 got an item" and, a second later, "buyer 3 went
+home". Signal tests the condition for each waiting buyer in turn, so the two items go to the first
+two. A test must not wait itself: it runs inside Channels, on the stack of whichever coroutine is
+running. Where a state can change without anyone calling Signal, the condition gets a period: a file
+that appears is then noticed within period milliseconds. A channel would do for this shop as well,
+with one value for each item; a condition fits a state that no queue holds.
+
 ### The rules
 
 - Coroutines take turns. One runs until it waits in Channels (in Receive, in Send to a full
@@ -707,7 +761,9 @@ the channels of a link as on any others.
 Pipes.Start(P, cap) makes a new process, a copy of this one made with fork, which runs P(l) with a
 link l to this one and ends when P returns; each channel of the link holds cap values. Pipes.Wait(l)
 closes out, waits until the process has ended and returns its exit status: 0 when P returned, 2 after
-a trap or Ctrl+C. Here four processes add up ranges of numbers at the same time:
+a trap or Ctrl+C. Pipes.Exited(l) is that end as a condition, for a Select that also waits for the
+values of the link or for a time; values the process sent just before its end can come after it, and
+in is closed after the last of them. Here four processes add up ranges of numbers at the same time:
 
     MODULE Sums;
     IMPORT Channels, Pipes, Out;
