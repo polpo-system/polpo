@@ -508,7 +508,10 @@ ready, loksh waits in one select call for all the descriptors and times.
 
 Wait lets main wait until every spawned coroutine has ended. A command that returns without Wait
 leaves its coroutines where they are, and they go on whenever a later command in the same loksh waits
-in Channels. When every coroutine waits for a channel and none for a time or a descriptor, nothing
+in Channels. In the desktop, an Oberon task that calls Channels.Step again and again lets them run in
+the background: Step runs the coroutines that can go on, and those whose time or descriptor came,
+until each waits again, and does not wait itself. CoStars of the package project-oberon-demos does
+this, each of its stars a coroutine. When every coroutine waits for a channel and none for a time or a descriptor, nothing
 can happen any more: Channels writes "deadlock" and stops the command with a trap. A send on a closed
 channel and a second Close stop it too. After any stop (Ctrl+C, a trap in main or in a spawned
 coroutine) the spawned coroutines are dropped and their stacks given back.
