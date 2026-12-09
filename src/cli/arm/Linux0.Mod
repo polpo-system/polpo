@@ -72,7 +72,7 @@ CONST
   SIGFPE* = 8;    (* DIV 0 *)
   SIGKILL= 9;  (* kill *)
   SIGSEGV*= 11;  (* segmentation fault *)
-  SIGPIPE= 13;  (* in KDE alt-F4 *)
+  SIGPIPE*= 13;  (* in KDE alt-F4 *)
   SIGALRM= 14;  (* signal  from alarm(1) *)
   SIGTERM = 15;  (* ctrl-alt-del *)
   SIGPROF= 29;
@@ -346,6 +346,23 @@ BEGIN
   h.restorer:= SYSTEM.VAL( LONGINT, ret);
   RETURN SigAction0( nr, SYSTEM.ADR(h), SYSTEM.ADR(d));
 END SetSignal;
+
+(** polpo: the signal nr is ignored (SIG_IGN) *)
+PROCEDURE IgnoreSignal*( nr: LONGINT): LONGINT;
+BEGIN
+  RETURN SetSignal( nr, SYSTEM.VAL( SigHandler, 1))
+END IgnoreSignal;
+
+(** polpo: a pipe (pipe2): its end to read into the LONGINT at fds, the end to write into the one after it *)
+PROCEDURE Pipe0*( fds, flags: LONGINT): LONGINT;
+CODE
+  LDR  R1, [SP],4
+  LDR  R0, [SP],4
+  MOV  R7, 164H    (* pipe2=167H *)
+  ADD  R7, R7, 3
+  SWI  0
+  MOV  PC, LR
+END Pipe0;
 
 PROCEDURE FStat0*( fd, stat: LONGINT): LONGINT;
 (*CONST FSTAT= 108; FSTAT64= 197*)

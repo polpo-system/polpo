@@ -100,7 +100,7 @@ CONST
   SIGUSR1*= 10;  (*  *)
   SIGSEGV*= 11;  (* segmentation fault *)
   SIGUSR2*= 12;  (* used by DisplayLinuxFB for console switching *)
-  SIGPIPE= 13;  (* in KDE alt-F4 *)
+  SIGPIPE*= 13;  (* in KDE alt-F4 *)
   SIGALRM= 14;  (* signal  from alarm(1) *)
   SIGTERM = 15;  (* ctrl-alt-del *)
   SIGCHLD*= 17;  (* child quit *)
@@ -681,6 +681,20 @@ BEGIN
   h.mask:={}; h.restorer:=NIL;
   RETURN SIGAction0( nr, SYSTEM.ADR(h), 0);
 END SetSignal;
+
+(** polpo: the signal nr is ignored (SIG_IGN) *)
+PROCEDURE IgnoreSignal*( nr: LONGINT): LONGINT;
+BEGIN
+  RETURN SetSignal( nr, SYSTEM.VAL( Proc, 1))
+END IgnoreSignal;
+
+(** polpo: a pipe (pipe2): its end to read into the LONGINT at fds, the end to write into the one after it *)
+PROCEDURE Pipe0*( fds, flags: LONGINT): LONGINT;
+BEGIN
+  SYSTEM.PUTREG( NRR, 59);        (* pipe2 *)
+  SYSTEM.CODE( ECALL);
+  SYSTEM.CODE( JALR);
+END Pipe0;
 
 PROCEDURE CopyRegs*( sc: SigContext);
 VAR i: LONGINT;

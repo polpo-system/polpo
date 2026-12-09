@@ -69,7 +69,7 @@ CONST
     SIGUSR1*= 10;  (* used by Input for console switching *)
     SIGSEGV*= 11;  (* segmentation fault *)
     SIGUSR2*= 12;  (* used by Input for console switching *)
-    SIGPIPE= 13;  (* in KDE alt-F4 *)
+    SIGPIPE*= 13;  (* in KDE alt-F4 *)
     SIGALRM= 14;  (* signal  from alarm(1) *)
     SIGTERM = 15;  (* ctrl-alt-del *)
     SIGSTKFLT= 16;  (* floating point stack error *)
@@ -425,6 +425,22 @@ BEGIN
   h.restorer:= 0;
   RETURN SigAction0( nr, SYSTEM.ADR(h), SYSTEM.ADR(d));
 END SetSignal;
+
+(** polpo: the signal nr is ignored (SIG_IGN) *)
+PROCEDURE IgnoreSignal*( nr: LONGINT): LONGINT;
+BEGIN
+  RETURN SetSignal( nr, SYSTEM.VAL( SigHandler, 1))
+END IgnoreSignal;
+
+(** polpo: a pipe (pipe2): its end to read into the LONGINT at fds, the end to write into the one after it *)
+PROCEDURE Pipe0*( fds, flags: LONGINT): LONGINT;
+CONST PIPE2= 331;
+CODE {SYSTEM.i386}
+  MOV  EAX, PIPE2
+  MOV  EBX, fds[ EBP]
+  MOV  ECX, flags[ EBP]
+  INT  80H
+END Pipe0;
 
 PROCEDURE FStat0*( fd, stat: LONGINT): LONGINT;
 CONST FSTAT= 108;  FSTATAT64= 300; FSTAT64= 197;
