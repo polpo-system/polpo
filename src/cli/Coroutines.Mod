@@ -7,8 +7,9 @@ MODULE Coroutines;	(** portable, the change of stacks itself in Coroutines0 *)
 (* pjm 14.11.96, port to Native Oberon *)
 (* eos 13.8.98, added Init *)
 
-(* polpo: a coroutine's stack is mapped outside the heap, with a page below it that cannot be touched (an overflow
-	stops the program there instead of writing over other memory) and zeros above its top (the list of procedures after
+(* polpo: a coroutine's stack is mapped outside the heap, with 64 KB below it that cannot be touched (an overflow stops
+	the command there instead of writing over other memory; the compilers write to every page of a large frame from the
+	top down, so that no frame reaches beyond them) and zeros above its top (the list of procedures after
 	a trap ends there). Kernel.GC scans the stacks through Scan: the running one from its stack pointer, each waiting one
 	from the stack pointer Coroutines0 stored. A coroutine whose procedure returns has ended and the main coroutine goes
 	on; a trap in a coroutine ends it as well, and the main coroutine goes on in the loop of the kernel. The stack of an
@@ -19,6 +20,7 @@ IMPORT SYSTEM, Kernel, Linux0, Coroutines0;
 CONST
 	MinStack = 10000H;	(* bytes at least; only the pages a coroutine uses take memory *)
 	Above = 64;	(* bytes of zeros above the top of a stack *)
+	Guard = 10000H;	(* bytes below a stack that cannot be touched *)
 	MapFixed = 10H;
 	New = 0; Started = 1; Ended = 2;	(* states *)
 
@@ -30,7 +32,7 @@ TYPE Coroutine* = POINTER TO CorDesc;
 
 		CorDesc* = RECORD
 			SP: LONGINT; P*: Proc; S*: Stack; L*: LONGINT;
-			map, len: LONGINT;	(* polpo: the mapped memory of the stack, its lowest page the guard *)
+			map, len: LONGINT;	(* polpo: the mapped memory of the stack, its lowest Guard bytes the guard *)
 			state: SHORTINT;
 			next: Coroutine	(* in the list of started coroutines *)
 		END;
@@ -114,10 +116,10 @@ PROCEDURE Init*(me: Coroutine; proc: Proc; size: LONGINT);
 BEGIN
 	me.P := proc; me.L := size; me.S := NIL;
 	IF size < MinStack THEN size := MinStack END;
-	len := (size + Above + Linux0.PageSize - 1) DIV Linux0.PageSize * Linux0.PageSize + Linux0.PageSize;
+	len := (size + Above + Linux0.PageSize - 1) DIV Linux0.PageSize * Linux0.PageSize + Guard;
 	map := Linux0.Mmap20(0, len, 3, Linux0.MAPPRIVATE + Linux0.MAPANONYMOUS, 0, 0);
 	IF (map < 0) & (map > -4096) THEN HALT(100) END;	(* no memory for the stack *)
-	res := Linux0.Mmap20(map, Linux0.PageSize, 0, Linux0.MAPPRIVATE + Linux0.MAPANONYMOUS + MapFixed, 0, 0);
+	res := Linux0.Mmap20(map, Guard, 0, Linux0.MAPPRIVATE + Linux0.MAPANONYMOUS + MapFixed, 0, 0);
 	me.map := map; me.len := len; me.SP := 0; me.state := New; me.next := NIL
 END Init;
 
