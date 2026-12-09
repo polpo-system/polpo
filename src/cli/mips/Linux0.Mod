@@ -788,6 +788,17 @@ BEGIN
   SYSTEM.CODE( 00021022H);        (* SUB R2, 0, R2, branch delay slot  *)
 END Pipe0;
 
+(** polpo: a descriptor that can be read once the process pid has ended (pidfd_open, Linux 5.3); below 0 an error *)
+PROCEDURE PidfdOpen0*( pid, flags: LONGINT): LONGINT;
+BEGIN
+  SYSTEM.PUTREG( 2, 4434);        (* pidfd_open *)
+  SYSTEM.CODE( 12);              (* SYSCALL *)
+  SYSTEM.CODE( 10070004H);      (* BEQ R7, R0, +16*)
+  SYSTEM.CODE( 0);              (* NOP , branch delay slot*)
+  SYSTEM.CODE( 10000002H);        (* B +8 *)
+  SYSTEM.CODE( 00021022H);        (* SUB R2, 0, R2, branch delay slot  *)
+END PidfdOpen0;
+
 (*
 PROCEDURE SignalHandler;  (* adr @224 *)
 VAR trap, i, j: LONGINT; sc: SigContext; ch: CHAR; si: SigInfo;  (* adjust distance when size of vars changed *)

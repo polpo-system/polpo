@@ -545,6 +545,13 @@ BEGIN
   RETURN Sys( 327)  (* pipe2 *)
 END Pipe0;
 
+(** polpo: a descriptor that can be read once the process pid has ended (pidfd_open, Linux 5.3); below 0 an error *)
+PROCEDURE PidfdOpen0*( pid, flags: LONGINT): LONGINT;
+BEGIN
+  SYSTEM.PUTREG( 1, pid); SYSTEM.PUTREG( 2, flags);
+  RETURN Sys( 434)  (* pidfd_open *)
+END PidfdOpen0;
+
 PROCEDURE CopyRegs*( sc: SigContext);
 VAR i: LONGINT;
 BEGIN

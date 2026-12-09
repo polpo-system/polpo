@@ -924,6 +924,15 @@ BEGIN
   SYSTEM.CODE(BX);
 END Pipe0;
 
+(** polpo: a descriptor that can be read once the process pid has ended (pidfd_open, Linux 5.3); below 0 an error *)
+PROCEDURE PidfdOpen0*( pid, flags: LONGINT): LONGINT;
+BEGIN
+  SYSTEM.CODE(LDMIA2);  (* LDMIA SP, {R0 R1} *)
+  SYSTEM.PUTREG(7, 434);  (* pidfd_open *)
+  SYSTEM.CODE(SVC);
+  SYSTEM.CODE(BX);
+END PidfdOpen0;
+
 PROCEDURE CopyRegs*( sc: SigContext);
 VAR i: LONGINT;
 BEGIN

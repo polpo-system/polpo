@@ -576,6 +576,13 @@ BEGIN
   SYSTEM.CODE( SC); SYSTEM.CODE( BNSLR); SYSTEM.CODE( NEG3); SYSTEM.CODE( BLR)
 END Pipe0;
 
+(** polpo: a descriptor that can be read once the process pid has ended (pidfd_open, Linux 5.3); below 0 an error *)
+PROCEDURE PidfdOpen0*( pid, flags: LONGINT): LONGINT;
+BEGIN
+  SYSTEM.PUTREG( 0, 434);  (* pidfd_open *)
+  SYSTEM.CODE( SC); SYSTEM.CODE( BNSLR); SYSTEM.CODE( NEG3); SYSTEM.CODE( BLR)
+END PidfdOpen0;
+
 PROCEDURE CopyRegs*( sc: SigContext);
 VAR i: LONGINT;
 BEGIN

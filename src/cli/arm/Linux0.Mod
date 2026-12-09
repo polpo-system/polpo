@@ -364,6 +364,17 @@ CODE
   MOV  PC, LR
 END Pipe0;
 
+(** polpo: a descriptor that can be read once the process pid has ended (pidfd_open, Linux 5.3); below 0 an error *)
+PROCEDURE PidfdOpen0*( pid, flags: LONGINT): LONGINT;
+CODE
+  LDR  R1, [SP],4
+  LDR  R0, [SP],4
+  MOV  R7, 1B0H    (* pidfd_open=1B2H *)
+  ADD  R7, R7, 2
+  SWI  0
+  MOV  PC, LR
+END PidfdOpen0;
+
 PROCEDURE FStat0*( fd, stat: LONGINT): LONGINT;
 (*CONST FSTAT= 108; FSTAT64= 197*)
 CODE

@@ -442,6 +442,16 @@ CODE {SYSTEM.i386}
   INT  80H
 END Pipe0;
 
+(** polpo: a descriptor that can be read once the process pid has ended (pidfd_open, Linux 5.3); below 0 an error *)
+PROCEDURE PidfdOpen0*( pid, flags: LONGINT): LONGINT;
+CONST PIDFDOPEN= 434;
+CODE {SYSTEM.i386}
+  MOV  EAX, PIDFDOPEN
+  MOV  EBX, pid[ EBP]
+  MOV  ECX, flags[ EBP]
+  INT  80H
+END PidfdOpen0;
+
 PROCEDURE FStat0*( fd, stat: LONGINT): LONGINT;
 CONST FSTAT= 108;  FSTATAT64= 300; FSTAT64= 197;
 CODE {SYSTEM.i386}
