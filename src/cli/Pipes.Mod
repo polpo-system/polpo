@@ -8,7 +8,8 @@ MODULE Pipes;  (** polpo: channels between loksh processes, over pipes *)
 
   Start(p, cap) makes a new process with fork: a copy of this one, without the coroutines spawned here, which runs p
   with a link to this one and ends when p returns (status 0), or with a trap or Ctrl+C (status 2). Wait gives its
-  status. Std(cap) is the link over the standard input and output, for loksh commands joined with | in a shell.
+  status. Exited(l) is a condition for Select that holds once the process has ended. Std(cap) is the link over the
+  standard input and output, for loksh commands joined with | in a shell.
 
   On the wire a value is "I" and a number of 4 bytes, or "D", a length of 4 bytes and the bytes, the numbers with
   their lowest byte first. *)
@@ -30,12 +31,17 @@ TYPE
   END;
 
   Link* = POINTER TO LinkDesc;
+  Exit = POINTER TO ExitDesc;
+  ExitDesc = RECORD (Channels.ConditionDesc) link: Link END;  (* the process of link has ended *)
+
   LinkDesc* = RECORD
     in-, out-: Channels.Channel;  (** in: what the other side sends; out: what goes to it *)
     pid-: LONGINT;  (** the process made by Start; 0 for Std *)
     rd, wr: LONGINT;  (* the descriptors, -1 when closed *)
     done: Channels.Channel;  (* the writer sends to it when it has ended *)
-    status: LONGINT;  (* of the process, -1 before Wait *)
+    status: LONGINT;  (* of the process, -1 while it runs *)
+    exit: Exit;  (* NIL before Exited *)
+    pidfd: LONGINT;  (* readable once the process has ended; -1: none *)
     rbuf, wbuf: ARRAY BufLen OF CHAR;
     rpos, rlen, wlen: LONGINT;
     next: Link  (* in the list of the links of this process *)
@@ -180,7 +186,7 @@ END Writer;
 PROCEDURE NewLink(rd, wr, cap, pid: LONGINT): Link;
   VAR l: Link; c: Carrier;
 BEGIN
-  NEW(l); l.rd := rd; l.wr := wr; l.pid := pid; l.status := -1;
+  NEW(l); l.rd := rd; l.wr := wr; l.pid := pid; l.status := -1; l.exit := NIL; l.pidfd := -1;
   l.in := Channels.New(cap); l.out := Channels.New(cap); l.done := Channels.New(1);
   l.rpos := 0; l.rlen := 0; l.wlen := 0;
   l.next := links; links := l;
@@ -195,7 +201,7 @@ PROCEDURE Stopped;
 BEGIN
   l := links;
   WHILE l # NIL DO
-    CloseFd(l.rd); CloseFd(l.wr);
+    CloseFd(l.rd); CloseFd(l.wr); CloseFd(l.pidfd);
     IF (l.pid > 0) & (l.status < 0) THEN NEW(o); o.pid := l.pid; o.next := orphans; orphans := o END;
     l := l.next
   END;
@@ -257,7 +263,7 @@ BEGIN
   IF pid < 0 THEN CloseFd(a[0]); CloseFd(a[1]); CloseFd(b[0]); CloseFd(b[1]); Fail("no new process") END;
   IF pid = 0 THEN  (* the child: a[0] to read, b[1] to write *)
     CloseFd(a[1]); CloseFd(b[0]);
-    l := links; WHILE l # NIL DO CloseFd(l.rd); CloseFd(l.wr); l := l.next END;
+    l := links; WHILE l # NIL DO CloseFd(l.rd); CloseFd(l.wr); CloseFd(l.pidfd); l := l.next END;
     links := NIL; orphans := NIL;
     Channels.Drop; Kernel.InstallLoop(ChildStopped); Out.writer := NIL;
     l := NewLink(a[0], b[1], cap, 0);
@@ -268,23 +274,44 @@ BEGIN
   RETURN NewLink(b[0], a[1], cap, pid)
 END Start;
 
+(* the test of Exited: has the process ended? Its status is kept *)
+PROCEDURE Ended(c: Channels.Condition): BOOLEAN;
+  VAR l: Link; st, r: LONGINT;
+BEGIN
+  l := c(Exit).link;
+  IF (l.pid <= 0) OR (l.status >= 0) THEN RETURN TRUE END;
+  st := 0; r := Linux0.Waitpid0(l.pid, SYSTEM.ADR(st), NoHang);
+  IF r = l.pid THEN
+    IF st MOD 128 = 0 THEN l.status := st DIV 256 MOD 256 ELSE l.status := 128 + st MOD 128 END
+  ELSIF r < 0 THEN l.status := 255
+  ELSE RETURN FALSE
+  END;
+  CloseFd(l.pidfd);
+  RETURN TRUE
+END Ended;
+
+(** Exited: a condition (Channels.AddCondition, WaitFor) that holds once the process of l has ended; at once for Std.
+  Values it sent may still be on their way to l.in then: they come, and l.in is closed after them. The process is
+  waited for through a descriptor (pidfd) where the kernel has it, else tested every 20 ms *)
+PROCEDURE Exited*(l: Link): Channels.Condition;
+BEGIN
+  IF l.exit = NIL THEN
+    NEW(l.exit); l.exit.link := l;
+    IF l.pid > 0 THEN l.pidfd := Linux0.PidfdOpen0(l.pid, 0) END;
+    IF l.pidfd >= 0 THEN Channels.InitCondition(l.exit, Ended, l.pidfd, FALSE, 0)
+    ELSE l.pidfd := -1; Channels.InitCondition(l.exit, Ended, -1, FALSE, 20)
+    END
+  END;
+  RETURN l.exit
+END Exited;
+
 (** Wait: closes out (Close), then waits until the process of l has ended and returns its exit status: 0 when p
   returned, 2 after a trap, 128 + n after signal n; 0 for Std *)
 PROCEDURE Wait*(l: Link): LONGINT;
-  VAR st, r: LONGINT; k: Link;
+  VAR k: Link;
 BEGIN
   Close(l);
-  IF (l.pid > 0) & (l.status < 0) THEN
-    LOOP
-      st := 0; r := Linux0.Waitpid0(l.pid, SYSTEM.ADR(st), NoHang);
-      IF r = l.pid THEN
-        IF st MOD 128 = 0 THEN l.status := st DIV 256 MOD 256 ELSE l.status := 128 + st MOD 128 END;
-        EXIT
-      ELSIF r < 0 THEN l.status := 255; EXIT
-      END;
-      Channels.Sleep(5)
-    END
-  END;
+  IF Channels.WaitFor(Exited(l), -1) THEN END;
   IF links = l THEN links := l.next
   ELSE k := links; WHILE (k # NIL) & (k.next # l) DO k := k.next END; IF k # NIL THEN k.next := l.next END
   END;
