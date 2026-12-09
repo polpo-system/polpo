@@ -328,6 +328,19 @@ BEGIN
   WHILE live > 0 DO Schedule END
 END Wait;
 
+(** Main: is the running coroutine the main one? *)
+PROCEDURE Main*(): BOOLEAN;
+BEGIN
+  RETURN cur = main
+END Main;
+
+(** Drop: the spawned coroutines are dropped as after a stop (in the child of a fork, they are copies of the parent's) *)
+PROCEDURE Drop*;
+BEGIN
+  IF cur # main THEN Fail("Drop in a spawned coroutine") END;
+  Reset
+END Drop;
+
 (** Spawned: how many coroutines of Spawn have not ended *)
 PROCEDURE Spawned*(): LONGINT;
 BEGIN
@@ -355,6 +368,12 @@ PROCEDURE Cap*(c: Channel): LONGINT;
 BEGIN
   RETURN c.cap
 END Cap;
+
+(** Closed: has c been closed? *)
+PROCEDURE Closed*(c: Channel): BOOLEAN;
+BEGIN
+  RETURN c.closed
+END Closed;
 
 (** Clear: s without cases *)
 PROCEDURE Clear*(VAR s: Selection);
