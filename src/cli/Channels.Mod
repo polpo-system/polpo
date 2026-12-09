@@ -321,6 +321,17 @@ BEGIN
   MakeReady(cur); Schedule; Unready(cur)
 END Yield;
 
+(** Step: the spawned coroutines that can go on run, those whose time or file descriptor came too, until each waits
+  again; Step itself does not wait. An Oberon task of the desktop that calls it again and again lets them run in the
+  background *)
+PROCEDURE Step*;
+  VAR b: BOOLEAN;
+BEGIN
+  IF cur # main THEN Fail("Step in a spawned coroutine") END;
+  IF (times # NIL) OR (fds # NIL) THEN b := Poll(0) END;
+  Yield
+END Step;
+
 (** Wait: the main coroutine waits until every spawned coroutine has ended *)
 PROCEDURE Wait*;
 BEGIN
