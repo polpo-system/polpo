@@ -450,8 +450,11 @@ next section, does this for the coroutines it starts). The garbage
 collector scans the stack of every coroutine, so a pointer that only a waiting coroutine holds in a
 local variable keeps its object. A trap in a coroutine ends it; in the shell and in the desktop
 main goes on as after any trap. The stacks lie outside the heap and are given back when a coroutine
-ends. Below each stack is a page that cannot be touched: a coroutine that needs more stack than it
-got stops there with a stack overflow, the trap ends it, and main goes on.
+ends. Local variables can be as large as the stack: a procedure with 3 MB of them runs in a
+coroutine made with Init(c, P, 4000000), and only the pages a stack uses take memory. Below each
+stack are 64 KB that cannot be touched, and a procedure whose frame is larger than a page writes to
+each of its pages from the top down when it starts: a coroutine that needs more stack than it got
+stops with a stack overflow, the trap ends it, and main goes on.
 
 ## Channels
 
