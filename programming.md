@@ -2,9 +2,9 @@
 
 This note is for those who want to write modules and commands of their own for polpo. It explains
 how a command is called and how it gets its parameters, where the compiled objects go, what
-happens when a command is stopped, and how to write code that the compilers of all five ports
-accept. If Oberon is new to you, read gentle-introduction.md first; it shows the same things more
-slowly.
+happens when a command is stopped, how a command can do several things at once, and how to write
+code that the compilers of all eight ports accept. If Oberon is new to you, read
+gentle-introduction.md first; it shows the same things more slowly.
 
 ## Modules and commands
 
@@ -408,14 +408,32 @@ then by calling Oberon.CallTask, which calls the next task in turn if its time h
 The console has no such loop: loksh runs one command after the other, and a console command does
 its work before it returns. sound.Play returns when the file has played.
 
+## Doing several things at once
+
+A command often has to look after several things at the same time: a server talks with many
+clients, a picture moves while the user types, one part of a program makes values while another
+part uses them. polpo has three tools for this.
+
+- Coroutines (module Coroutines): procedures that can stop in the middle and go on later. They let
+  one loksh process switch between several activities.
+- Channels (module Channels): coroutines that run on their own and pass values to each other, in the
+  style of the goroutines and channels of Go. Most programs need only this module.
+- Processes (module Pipes): several loksh processes that pass values over pipes, for work that
+  should run on several processor cores at the same time.
+
+All three work in the console and in the desktop, on every port.
+
 ## Coroutines
 
-A coroutine is a procedure with a stack of its own, which can stop in the middle and go on later
-from the same place. Coroutines (base package coroutines) has the interface of Native Oberon:
-Init(c, P, size) gives the coroutine c the procedure P and a stack of at least size bytes (64 KB
-at least), Start(c) runs it for the first time, Transfer(c) stops the running coroutine and lets
-c go on, and main is the coroutine of the command itself. Here a coroutine computes squares and
-hands each one to main:
+An ordinary procedure runs from its beginning to its end, and when it returns, its local variables
+are gone. A coroutine is a procedure that can stop in the middle, let another one run, and later go
+on from where it stopped, with its local variables as they were. For this each coroutine has a
+stack of its own. The command itself runs as a coroutine too; it is called main.
+
+Coroutines (base package coroutines) has the interface of Native Oberon: Init(c, P, size) gives the
+coroutine c the procedure P and a stack of size bytes (64 KB at least), Start(c) runs it for the
+first time, and Transfer(c) stops the running coroutine and lets c go on. Here a coroutine computes
+squares and hands each one to main:
 
     MODULE Squares;
     IMPORT Coroutines, Out;
@@ -438,34 +456,35 @@ hands each one to main:
 
     END Squares.
 
-Squares.Run writes 1 4 9 16 25. Count keeps its variable i on its own stack between the changes.
-When its procedure returns, a coroutine has ended and main goes on; a coroutine that has ended
-cannot be transferred to again.
+Squares.Run writes 1 4 9 16 25. Step by step: Start runs Count, which sets value to 1 and transfers
+to main. Main goes on after Start, writes 1 and transfers to gen. Count goes on after its Transfer,
+its variable i as it left it: the loop takes the next i, sets value to 4 and transfers to main, and so
+on. When Count returns, the coroutine has ended and main goes on; an ended coroutine cannot be
+transferred to again.
 
-Only one coroutine runs at a time, and control changes only where Transfer or Start is called.
-Coroutines share the variables of their modules without locks: between two changes nothing else
-runs. A coroutine that waits for something, such as data from a socket, must not block in the
-system call: it checks without waiting and transfers to another coroutine meanwhile (Channels, in the
-next section, does this for the coroutines it starts). The garbage
-collector scans the stack of every coroutine, so a pointer that only a waiting coroutine holds in a
-local variable keeps its object. A trap in a coroutine ends it; in the shell and in the desktop
-main goes on as after any trap. The stacks lie outside the heap and are given back when a coroutine
-ends. Local variables can be as large as the stack: a procedure with 3 MB of them runs in a
-coroutine made with Init(c, P, 4000000), and only the pages a stack uses take memory. Below each
-stack are 64 KB that cannot be touched, and a procedure whose frame is larger than a page writes to
-each of its pages from the top down when it starts: a coroutine that needs more stack than it got
-stops with a stack overflow, the trap ends it, and main goes on.
+Only one coroutine runs at a time, and control changes only at Transfer and Start. So coroutines
+share module variables without locks: between two changes nothing else runs. The garbage collector
+scans the stack of every coroutine, so a pointer that only a waiting coroutine holds in a local
+variable keeps its object. A trap in a coroutine ends it; in the shell and in the desktop main goes
+on as after any trap.
+
+The stacks lie outside the heap, and a stack is given back when its coroutine ends. Local
+variables can be as large as the stack: a procedure with 3 MB of them runs in a coroutine made with
+Init(c, P, 4000000), and only the pages a stack uses take memory. Below each stack are 64 KB that
+cannot be touched, and a procedure whose frame is larger than a page writes to each of its pages
+from the top down when it starts: a coroutine that needs more stack than it got stops with a stack
+overflow, the trap ends it, and main goes on.
+
+With Transfer alone each coroutine has to know which one runs next. Channels takes this over.
 
 ## Channels
 
-Channels (base package channels) lets coroutines work together the way goroutines and channels do
-in Go. Spawn(c, P, size) starts P(c) on a coroutine of its own, which first runs when the running
-coroutine waits. A channel made with New(cap) holds up to cap values: Send waits while it is full,
-Receive waits while it is empty, and with cap 0 a sender waits until a receiver takes the value.
-A value is a whole number (SendInt, ReceiveInt) or a pointer to an extension of Channels.MsgDesc
-(Send, Receive). Close ends a channel: Receive gets the values left in it, then FALSE. The coroutine
-of the command, main, takes part like the others, and while it waits the spawned ones run. Squares
-with a channel:
+### Coroutines that pass values
+
+Channels (base package channels) starts coroutines and passes values between them. Spawn(c, P,
+size) makes c a coroutine that runs P(c); c first runs when the running coroutine waits. A channel is a queue between coroutines: SendInt(ch, x) puts the number x into it,
+and ReceiveInt(ch, x) takes the next number out. When nothing is there, ReceiveInt waits, and while
+it waits the other coroutines run. Squares with a channel:
 
     MODULE Squares2;
     IMPORT Coroutines, Channels, Out;
@@ -489,47 +508,201 @@ with a channel:
 
     END Squares2.
 
-The extension of Coroutines.CorDesc carries what the spawned coroutine needs, here its channel.
+In order: main spawns Count and calls ReceiveInt. The channel is empty, so main waits and Count
+runs. Count sends 1; a channel made with New(0) holds nothing, so the value goes straight to the
+waiting main, and Count waits at its next send until main receives again. The two take turns until
+Count closes the channel: ReceiveInt then returns FALSE, and the loop of main ends.
 
-Select waits for the first of several cases. Clear(s) empties a Channels.Selection, AddReceive(s,
-c), AddSend(s, c, m), AddSendInt(s, c, x), AddRead(s, fd), AddWrite(s, fd) and AddTimeout(s, ms) add
-cases, numbered from 0 in that order, and Select(s, TRUE) returns the number of the case taken; a
-receive case leaves what it got in s.value, s.msg and s.ok. When several cases can go on, each gets
-its turn. Select(s, FALSE) returns -1 at once if no case can go on. A case on the channel NIL never
-comes, which switches a case off.
+A spawned coroutine gets what it needs through its record: Counter extends Coroutines.CorDesc with
+the channel, and Count finds it with me(Counter).
 
-    Channels.Clear(s); Channels.AddReceive(s, answers); Channels.AddTimeout(s, 1000);
-    IF Channels.Select(s, TRUE) = 0 THEN Out.Int(s.value, 0) ELSE Out.String("no answer") END
+### Places, Close and messages
 
-Sleep(ms) waits ms milliseconds and Yield lets the coroutines that are ready run first. WaitRead(fd,
-ms) and WaitWrite(fd, ms) wait until a file descriptor (a socket, the terminal) can be read or
-written, at most ms milliseconds (no limit below 0). Meanwhile the other coroutines run; when none is
-ready, loksh waits in one select call for all the descriptors and times.
+New(cap) makes a channel with cap places. A sender waits only while all places are taken, a
+receiver only while all are empty; with cap 0 every value is handed over directly, and sender and
+receiver meet. Close(ch) says that no more values will come: receivers get the values left in the
+channel, then FALSE (with 0 or NIL). Len(ch) and Cap(ch) tell how many values are in a channel and
+how many fit.
 
-Wait lets main wait until every spawned coroutine has ended. A command that returns without Wait
-leaves its coroutines where they are, and they go on whenever a later command in the same loksh waits
-in Channels. In the desktop, an Oberon task that calls Channels.Step again and again lets them run in
-the background: Step runs the coroutines that can go on, and those whose time or descriptor came,
-until each waits again, and does not wait itself. CoStars of the package project-oberon-demos does
-this, each of its stars a coroutine. When every coroutine waits for a channel and none for a time or a descriptor, nothing
-can happen any more: Channels writes "deadlock" and stops the command with a trap. A send on a closed
-channel and a second Close stop it too. After any stop (Ctrl+C, a trap in main or in a spawned
-coroutine) the spawned coroutines are dropped and their stacks given back.
+A channel carries whole numbers (SendInt, ReceiveInt) or messages (Send, Receive): a message is a
+pointer to an extension of Channels.MsgDesc, so any record can travel. Here three coroutines form a
+pipeline: Words sends words, Upper turns them into capitals, and main writes them:
 
-The coroutines take turns in one Linux process and never run at the same time, so they share module
-variables without locks. A coroutine runs until it waits or yields: a loop that never waits keeps the
-others from running. Work for several processor cores needs several loksh processes, joined by the
-links of the next section.
+    MODULE Shout;
+    IMPORT Coroutines, Channels, Out;
+
+    TYPE
+      Word = POINTER TO WordDesc;
+      WordDesc = RECORD (Channels.MsgDesc) s: ARRAY 32 OF CHAR END;
+      Stage = POINTER TO StageDesc;
+      StageDesc = RECORD (Coroutines.CorDesc) in, out: Channels.Channel END;
+
+    PROCEDURE Send(c: Channels.Channel; s: ARRAY OF CHAR);
+      VAR w: Word;
+    BEGIN
+      NEW(w); COPY(s, w.s); Channels.Send(c, w)
+    END Send;
+
+    PROCEDURE Words(me: Coroutines.Coroutine);  (* three words, then the end *)
+    BEGIN
+      Send(me(Stage).out, "one"); Send(me(Stage).out, "two"); Send(me(Stage).out, "three");
+      Channels.Close(me(Stage).out)
+    END Words;
+
+    PROCEDURE Upper(me: Coroutines.Coroutine);  (* the words of in, in capitals, to out *)
+      VAR st: Stage; m: Channels.Msg; i: INTEGER;
+    BEGIN
+      st := me(Stage);
+      WHILE Channels.Receive(st.in, m) DO
+        i := 0; WHILE m(Word).s[i] # 0X DO m(Word).s[i] := CAP(m(Word).s[i]); INC(i) END;
+        Channels.Send(st.out, m)
+      END;
+      Channels.Close(st.out)
+    END Upper;
+
+    PROCEDURE Run*;
+      VAR a, b: Stage; m: Channels.Msg;
+    BEGIN
+      NEW(a); a.out := Channels.New(0); Channels.Spawn(a, Words, 0);
+      NEW(b); b.in := a.out; b.out := Channels.New(0); Channels.Spawn(b, Upper, 0);
+      WHILE Channels.Receive(b.out, m) DO Out.String(m(Word).s); Out.Ln END
+    END Run;
+
+    END Shout.
+
+Shout.Run writes ONE, TWO and THREE. Each stage closes its output when its input is closed, so the
+end travels down the pipeline.
+
+### Waiting for one of several things
+
+Select waits for whichever of several things comes first. A Channels.Selection collects the cases:
+Clear(s) empties it, then AddReceive(s, ch), AddSend(s, ch, m), AddSendInt(s, ch, x), AddRead(s, fd),
+AddWrite(s, fd) and AddTimeout(s, ms) add cases, numbered from 0 in that order. Select(s, TRUE) waits
+until a case can go on, takes it and returns its number; a receive case leaves what it got in
+s.value, s.msg and s.ok. Here main waits at most one second for an answer:
+
+    MODULE Ask;
+    IMPORT Coroutines, Channels, Out;
+
+    TYPE Helper = POINTER TO RECORD (Coroutines.CorDesc) answer: Channels.Channel; delay: LONGINT END;
+
+    PROCEDURE Think(me: Coroutines.Coroutine);
+    BEGIN
+      Channels.Sleep(me(Helper).delay); Channels.SendInt(me(Helper).answer, 42)
+    END Think;
+
+    PROCEDURE Try(delay: LONGINT);
+      VAR h: Helper; s: Channels.Selection;
+    BEGIN
+      NEW(h); h.answer := Channels.New(1); h.delay := delay; Channels.Spawn(h, Think, 0);
+      Channels.Clear(s); Channels.AddReceive(s, h.answer); Channels.AddTimeout(s, 1000);
+      IF Channels.Select(s, TRUE) = 0 THEN Out.String("the answer: "); Out.Int(s.value, 0)
+      ELSE Out.String("no answer within a second")
+      END;
+      Out.Ln
+    END Try;
+
+    PROCEDURE Run*;
+    BEGIN
+      Try(300); Try(3000);
+      Channels.Wait  (* the slow helper still has to send *)
+    END Run;
+
+    END Ask.
+
+Ask.Run writes "the answer: 42" and then "no answer within a second". Sleep(ms) waits a time, as
+Think does. Select(s, FALSE) does not wait: it returns -1 when no case can go on. When several cases
+can go on, each gets its turn. A case on the channel NIL never comes; setting a channel variable to
+NIL switches its case off, for instance after the channel was closed.
+
+### Sockets, pipes and the terminal
+
+A coroutine must not wait in a system call such as read: the whole process would stop, the other
+coroutines with it. WaitRead(fd, ms) and WaitWrite(fd, ms) wait until a file descriptor can be read
+or written (at most ms milliseconds; below 0 without a limit), and meanwhile the others run. When no
+coroutine can go on, loksh waits in one select call for all the descriptors and times at once. Here
+a server sends every client back what it sends, each client on a coroutine of its own:
+
+    MODULE Echo;
+    IMPORT Coroutines, Channels, Sockets, Oberon0, In, Out;
+
+    TYPE Client = POINTER TO RECORD (Coroutines.CorDesc) s: Sockets.Socket END;
+
+    VAR listener: Sockets.Socket;
+
+    PROCEDURE Serve(me: Coroutines.Coroutine);  (* one client, until it leaves *)
+      VAR s: Sockets.Socket; buf: ARRAY 512 OF CHAR; n: LONGINT;
+    BEGIN
+      s := me(Client).s;
+      LOOP
+        IF ~Channels.WaitRead(s.fd, -1) THEN EXIT END;
+        n := Sockets.Receive(s, buf, LEN(buf));
+        IF (n <= 0) OR (Sockets.Send(s, buf, n) < 0) THEN EXIT END
+      END;
+      Sockets.Close(s)
+    END Serve;
+
+    PROCEDURE Stopped;  (* Ctrl+C: the port is free again *)
+    BEGIN
+      Sockets.Close(listener)
+    END Stopped;
+
+    (** Echo.Run port: every client gets back what it sends, many clients at once *)
+    PROCEDURE Run*;
+      VAR c: Client; peer: Sockets.Address; port, p: LONGINT;
+    BEGIN
+      In.Open; In.LongInt(port);
+      listener := Sockets.Listen(Sockets.Inet4, port, 8);
+      IF listener = NIL THEN Out.String("cannot listen"); Out.Ln; RETURN END;
+      Oberon0.OnStop(Stopped);
+      LOOP
+        IF Channels.WaitRead(listener.fd, -1) THEN
+          NEW(c); c.s := Sockets.Accept(listener, peer, p);
+          IF c.s # NIL THEN Channels.Spawn(c, Serve, 0) END
+        END
+      END
+    END Run;
+
+    END Echo.
+
+`loksh Echo.Run 9000` serves until Ctrl+C, and several clients (`nc localhost 9000`) can talk with
+it at once. Oberon0.OnStop (see "When a command is stopped") closes the listening socket after
+Ctrl+C, so that the port is free for the next run.
+
+### The rules
+
+- Coroutines take turns. One runs until it waits in Channels (in Receive, in Send to a full
+  channel, in Select, Sleep, WaitRead or Wait) or calls Yield. Between two waits nothing else runs,
+  so coroutines share variables without locks; a loop that never waits keeps the others from
+  running.
+- Wait lets main wait until every spawned coroutine has ended. A command that returns earlier
+  leaves its coroutines where they are, and they go on when a later command in the same loksh
+  waits in Channels.
+- When every coroutine waits for a channel and none for a time or a file descriptor, nothing can
+  happen any more: Channels writes "deadlock" and stops the command with a trap. A send on a closed
+  channel and a second Close stop it too.
+- After a stop (Ctrl+C, or a trap in main or in a spawned coroutine) the spawned coroutines are
+  dropped and their stacks given back.
+- A spawned coroutine has a stack of 64 KB unless Spawn is given more. A procedure with large local
+  variables needs a coroutine with a large stack.
+
+### In the desktop
+
+The desktop runs in main. An Oberon task that calls Channels.Step again and again lets spawned
+coroutines run in the background: Step runs those that can go on, and those whose time or file
+descriptor came, until each waits again, and does not wait itself. CoStars, in the package
+project-oberon-demos, makes each of its stars a coroutine this way.
 
 ## Processes
 
-Pipes (base package pipes) carries channels between loksh processes. A Pipes.Link has two channels:
-what this process sends to out arrives, in order, at in of the other process, and closing out closes
-the other side's in, as does the end of the other process. Whole numbers (SendInt) cross, and
-Pipes.Data messages, which hold bytes: Pipes.String("text") makes one and Pipes.GetString(d, s) reads
-it back. Other messages cannot cross. Two spawned coroutines of the link carry the values, so a
-coroutine that waits for a link lets the others run, and Select works on the channels of a link as on
-any others.
+The coroutines of one loksh never run at the same time, so they use one processor core. Pipes (base
+package pipes) carries channels between loksh processes, which run on as many cores as there are. A
+Pipes.Link has two channels: what this process sends to out arrives, in order, at in of the other
+process, and closing out closes the other side's in, as does the end of the other process. Whole
+numbers (SendInt) cross, and Pipes.Data messages, which hold bytes: Pipes.String("text") makes one
+and Pipes.GetString(d, s) reads it back. Other messages cannot cross. Two spawned coroutines of the
+link carry the values, so a coroutine that waits for a link lets the others run, and Select works on
+the channels of a link as on any others.
 
 Pipes.Start(P, cap) makes a new process, a copy of this one made with fork, which runs P(l) with a
 link l to this one and ends when P returns; each channel of the link holds cap values. Pipes.Wait(l)
@@ -568,13 +741,35 @@ a trap or Ctrl+C. Here four processes add up ranges of numbers at the same time:
 The new process has the modules of this one, with the same values in their variables, but none of
 the coroutines spawned here and no link other than its own. Only main can call Start.
 
-Pipes.Std(cap) is the link over the standard input and output, for loksh commands joined in a shell:
+Pipes.Std(cap) is the link over the standard input and output, for loksh commands joined in a shell.
+A command that sends ends with Pipes.Close(l), which closes out and waits until everything has been
+written:
 
-    loksh PipesTest.Send 1000 | loksh PipesTest.Receive
+    MODULE Relay;
+    IMPORT Channels, Pipes, In, Out;
 
-Out writes to the standard error from then on, so that its text does not mix with the values. A
-command that sends ends with Pipes.Close(l), which closes out and waits until everything has been
-written.
+    (** Relay.Send n: the numbers 1 to n to the standard output *)
+    PROCEDURE Send*;
+      VAR l: Pipes.Link; i, n: LONGINT;
+    BEGIN
+      In.Open; In.LongInt(n); l := Pipes.Std(0);
+      FOR i := 1 TO n DO Channels.SendInt(l.out, i) END;
+      Pipes.Close(l)
+    END Send;
+
+    (** Relay.Sum: the sum of the numbers that come from the standard input *)
+    PROCEDURE Sum*;
+      VAR l: Pipes.Link; x, sum: LONGINT;
+    BEGIN
+      l := Pipes.Std(0); sum := 0;
+      WHILE Channels.ReceiveInt(l.in, x) DO INC(sum, x) END;
+      Out.Int(sum, 0); Out.Ln
+    END Sum;
+
+    END Relay.
+
+`loksh Relay.Send 1000 | loksh Relay.Sum` writes 500500. Out writes to the standard error once
+Pipes.Std was called, so that its text does not mix with the values on the standard output.
 
 ## Windows of their own
 
