@@ -369,7 +369,7 @@ MODULE browser;
 
 BEGIN
   IF (Linux0.ARCH="MIPS") OR (Linux0.ARCH="MIPSBE") THEN m:=Modules.ThisMod("MOPV");
-  ELSIF Linux0.ARCH="RISC-V" THEN m:=Modules.ThisMod("VOPV");
+  ELSIF (Linux0.ARCH="RISC-V") OR (Linux0.ARCH="RISCV64") THEN m:=Modules.ThisMod("VOPV");
   ELSIF Linux0.ARCH="ARMv7" THEN m:=Modules.ThisMod("AOPV");
   ELSIF Linux0.ARCH="PPC" THEN m:=Modules.ThisMod("POPV");
   ELSIF Linux0.ARCH="M68K" THEN m:=Modules.ThisMod("KOPV");
