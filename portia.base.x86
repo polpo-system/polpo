@@ -51,6 +51,7 @@ compiler-x86 0.1.0
 compiler-arm 0.1.0
 compiler-rop2 0.1.0
 compiler-riscv 0.1.0
+compiler-riscv64 0.1.0
 compiler-mips 0.1.0
 compiler-ppc 0.1.0
 compiler-m68k 0.1.0
