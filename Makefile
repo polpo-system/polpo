@@ -23,6 +23,14 @@ else
 RISCV = qemu-riscv32 bin/riscv/loksh
 endif
 
+# qemu-riscv64 -B: the guest's memory 4 GB away from qemu's own heap, which Linux places anywhere in the
+# first GB of a static program (the guest's heap would run into it)
+ifneq ($(filter riscv64,$(HOSTARCH)),)
+RISCV64 = bin/riscv64/loksh
+else
+RISCV64 = qemu-riscv64 -B 0x100000000 bin/riscv64/loksh
+endif
+
 ifneq ($(filter mips,$(HOSTARCH)),)
 MIPS = bin/mips/loksh
 else
@@ -130,6 +138,26 @@ riscv-sixel:
 
 riscv-x11:
 		$(X86) portia.Build /riscv /y display-x11
+
+# ---- RISC-V 64 (RV64 code, 32-bit addresses) ----
+
+# cross compile the RISC-V 64 system on x86
+riscv64:
+		$(X86) < tools/rop2-cross.Tool
+		$(X86) < tools/riscv64.Tool
+		mv bin/riscv64/loksh.new bin/riscv64/loksh
+
+# build the RISC-V 64 system with its own compiler: natively on RV64, under qemu-riscv64 elsewhere
+riscv64-native:
+		$(RISCV64) < tools/riscv64.Tool
+		mv bin/riscv64/loksh.new bin/riscv64/loksh
+
+# start the RISC-V 64 desktop / console (qemu-riscv64 unless this machine is RV64)
+riscv64-run:
+		$(RISCV64) System.Init
+
+riscv64-shell:
+		$(RISCV64)
 
 # ---- MIPS (32-bit little-endian) ----
 
@@ -245,7 +273,7 @@ armv7-sixel:
 armv7-x11:
 		$(X86) portia.Build /armv7 /y display-x11
 
-.PHONY: release fast sixel x11 arm arm-native arm-run arm-shell arm-sixel arm-x11 riscv riscv-native riscv-run riscv-shell riscv-sixel riscv-x11 mips mips-native mips-run mips-shell mips-sixel mips-x11 mipsbe mipsbe-native mipsbe-run mipsbe-shell ppc ppc-native ppc-run ppc-shell m68k m68k-native m68k-run m68k-shell armv7 armv7-native armv7-run armv7-shell armv7-sixel armv7-x11
+.PHONY: release fast sixel x11 arm arm-native arm-run arm-shell arm-sixel arm-x11 riscv riscv-native riscv-run riscv-shell riscv-sixel riscv-x11 riscv64 riscv64-native riscv64-run riscv64-shell mips mips-native mips-run mips-shell mips-sixel mips-x11 mipsbe mipsbe-native mipsbe-run mipsbe-shell ppc ppc-native ppc-run ppc-shell m68k m68k-native m68k-run m68k-shell armv7 armv7-native armv7-run armv7-shell armv7-sixel armv7-x11
 
 # make release V=0.2.0: VERSION gets the version and today's date (UTC), shown when the desktop
 # starts; it is committed and tagged v0.2.0. Push with: git push origin main v0.2.0 (and codeberg)
