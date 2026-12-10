@@ -27,10 +27,11 @@ MODULE rlinker;  (* RC 2.12.93 *)  (* object model *)  (** command-line MIPS/RIS
 
   CONST
     MIPS=1; RISCV=2; ARMv7=3; ARMv8=4; TEST=5; MIPSBE=6; PPC=7; M68K=8;
+    RISCV64=9;  (* polpo: RISC-V 64 with 32-bit addresses: ELF64, an entry that puts the stack below 2 GB *)
+    StackLow = 7E000000H; StackSize = 1000000H;  (* polpo: the main stack of RISCV64, as in its Linux0 *)
 (*    mipstag=0F9X; mipsttag= 0FAX; armv7tag=0FBX; armv8tag=0FCX; riscvtag=0FDX;   not same as in ROP2 *)
 
     BootHeapSize = 20000H;
-    targetHeapAdr = 10000H; 
 
     OptionChar = "\";
 
@@ -60,6 +61,8 @@ MODULE rlinker;  (* RC 2.12.93 *)  (* object model *)  (** command-line MIPS/RIS
     showEntries : BOOLEAN;
     heap: S.PTR;
     heapSize: LONGINT;  (* polpo: of the pseudo-heap, BootHeapSize or larger *)
+    targetHeapAdr: LONGINT;  (* polpo: where the image lies: 10000H; on RISCV64 10000000H, above a qemu-riscv64 at
+      400000H (a guest at host address 0: the heap of brk could not grow) *)
     ptrFix: Longs;
     dir: ARRAY 256 OF CHAR;  (* object file directory *)
     rootDir: ARRAY 256 OF CHAR;  (* polpo: obj/<arch>/ of the root, searched after dir unless /P was given *)
@@ -67,8 +70,8 @@ MODULE rlinker;  (* RC 2.12.93 *)  (* object model *)  (** command-line MIPS/RIS
     depth: INTEGER;  (* polpo: of imports being loaded *)
     ptrFixx: LONGINT;
     arch: LONGINT;
-    archs: ARRAY M68K+1 OF ARRAY 7 OF CHAR;
-    tags: ARRAY M68K+1 OF INTEGER;
+    archs: ARRAY RISCV64+1 OF ARRAY 8 OF CHAR;
+    tags: ARRAY RISCV64+1 OF INTEGER;
     big: BOOLEAN;  (* polpo: the target is big-endian *)
     (* polpo: the image is built in the byte order of the host; for a target of the other order the
        words are swapped when it is written, except the byte regions (names, refs, constants), and
@@ -187,7 +190,8 @@ MODULE rlinker;  (* RC 2.12.93 *)  (* object model *)  (** command-line MIPS/RIS
     eShentsize,
     eShnum,
     eShstrndx: INTEGER;
-    pt: ARRAY 16 OF LONGINT;  (* program table; 8 byte padding *)
+    pt: ARRAY 14 OF LONGINT;  (* program table *)
+    stub: ARRAY 16 OF LONGINT  (* polpo: the entry code of RISCV64, at byte 120 *)
   END;
 
   VAR
@@ -552,7 +556,7 @@ END FixupK;
 
 PROCEDURE Fixup(m: Module; entry, L: LONGINT; data: BOOLEAN);
 BEGIN
-  IF tag=36FDH THEN FixupV(m, entry, L)
+  IF (tag=36FDH) OR (tag=36FEH) THEN FixupV(m, entry, L)
   ELSIF tag=36F7H THEN FixupP(m, entry, L)
   ELSIF tag=36F6H THEN FixupK(m, entry, L)
   ELSIF tag=36FBH THEN FixupA(m, entry, L)
@@ -1090,9 +1094,29 @@ BEGIN
   eh6.pt[ 11]:= 0;    (* p_memsz_h *)
   eh6.pt[ 12]:= 10000H;  (* p-align_l *)
   eh6.pt[ 13]:= 0;  (* p-align_h *)
-  eh6.pt[ 14]:= 0;
-  eh6.pt[ 15]:= 0;
+  FOR i := 0 TO LEN(eh6.stub)-1 DO eh6.stub[i] := 0 END
 END MkELF64hdr;
+
+(* polpo: RISCV64 keeps all its memory below 2 GB, the stack of Linux lies above: the entry maps the main stack at
+  StackLow, keeps the stack pointer of Linux at its top for Linux0.Start, and goes on at the body of Kernel (entry) *)
+PROCEDURE StubRV64( entry: LONGINT);
+VAR hi, lo: LONGINT;
+BEGIN
+  eh6.stub[ 0] := 10493H;  (* addi s1, sp, 0: the stack pointer of Linux *)
+  eh6.stub[ 1] := StackLow + 537H;  (* lui a0, StackLow: mmap(StackLow, StackSize, read and write, private, anonymous, fixed) *)
+  eh6.stub[ 2] := StackSize + 5B7H;  (* lui a1, StackSize *)
+  eh6.stub[ 3] := 300613H; eh6.stub[ 4] := 3200693H;  (* li a2, 3; li a3, 32H *)
+  eh6.stub[ 5] := 0FFF00713H; eh6.stub[ 6] := 793H;  (* li a4, -1; li a5, 0 *)
+  eh6.stub[ 7] := 0DE00893H; eh6.stub[ 8] := 73H;  (* li a7, 222; ecall *)
+  eh6.stub[ 9] := StackLow + StackSize + 137H;  (* lui sp, StackLow + StackSize *)
+  eh6.stub[10] := 0FF010113H;  (* addi sp, sp, -16 *)
+  eh6.stub[11] := 913023H;  (* sd s1, 0(sp) *)
+  hi := (entry + 800H) DIV 1000H; lo := entry - hi * 1000H;
+  eh6.stub[12] := hi * 1000H + 2B7H;  (* lui t0, hi *)
+  eh6.stub[13] := (lo MOD 1000H) * 100000H + 28293H;  (* addi t0, t0, lo *)
+  eh6.stub[14] := 28067H;  (* jalr zero, 0(t0) *)
+  eh6.eEntryl := targetHeapAdr + 120
+END StubRV64;
 
   (* polpo: the image from heapAdr to end in the byte order of a target that differs from the host's *)
   PROCEDURE SwapImage(end: LONGINT);
@@ -1178,6 +1202,8 @@ END MkELF64hdr;
       (* MIPS: see https://dmz-portal.mips.com/wiki/MIPS_ELF_header_definitions ; 200H= 64 bit FP *)
       IF arch=MIPS THEN MkELF64hdr( bootEntryAdr+shift0,  end - heapAdr+SIZE(ELF64HDR), 80000000H, 8);
       ELSIF arch=RISCV THEN MkELF64hdr( bootEntryAdr+shift0,  end - heapAdr+SIZE(ELF64HDR), 0, 243);
+      ELSIF arch=RISCV64 THEN MkELF64hdr( bootEntryAdr+shift0,  end - heapAdr+SIZE(ELF64HDR), 0, 243);
+        StubRV64( bootEntryAdr+shift0)
       ELSIF arch=ARMv8 THEN MkELF64hdr( bootEntryAdr+shift0,  end - heapAdr+SIZE(ELF64HDR), 0, 183);
       ELSE Texts.WriteString(W, "64 bit target not supported ");
       END;
@@ -1217,6 +1243,7 @@ END MkELF64hdr;
     Con.String("files are taken from obj/<arch>/ of the current directory, then of the root."); Con.Ln;
     Con.String("  /e       show module body addresses"); Con.Ln;
     Con.String("  /v       RISC-V (obj/riscv/)"); Con.Ln;
+    Con.String("  /v64     RISC-V 64, 32-bit addresses (obj/riscv64/)"); Con.Ln;
     Con.String("  /m       MIPS (obj/mips/)"); Con.Ln;
     Con.String("  /b       MIPS big-endian (obj/mipsbe/)"); Con.Ln;
     Con.String("  /a       ARMv7 (obj/armv7/)"); Con.Ln;
@@ -1231,11 +1258,12 @@ END MkELF64hdr;
       names: ARRAY MaxMods OF Name;
   BEGIN
     pos := Oberon.Log.len; b64 := FALSE; showEntries := FALSE;
-    IF Linux0.ARCH = "M68K" THEN arch := M68K ELSIF Linux0.ARCH = "PPC" THEN arch := PPC ELSIF Linux0.ARCH = "MIPSBE" THEN arch := MIPSBE ELSIF Linux0.ARCH = "MIPS" THEN arch := MIPS ELSIF Linux0.ARCH = "ARMv7" THEN arch := ARMv7 ELSE arch := RISCV END;
+    IF Linux0.ARCH = "M68K" THEN arch := M68K ELSIF Linux0.ARCH = "PPC" THEN arch := PPC ELSIF Linux0.ARCH = "MIPSBE" THEN arch := MIPSBE ELSIF Linux0.ARCH = "MIPS" THEN arch := MIPS ELSIF Linux0.ARCH = "ARMv7" THEN arch := ARMv7 ELSIF Linux0.ARCH = "RISCV64" THEN arch := RISCV64 ELSE arch := RISCV END;
     dirSet := FALSE; bootName[0] := 0X;
     Texts.OpenScanner(s, Oberon.Par.text, Oberon.Par.pos); Texts.Scan(s);
     WHILE (s.class = Texts.Name) & ((s.s[0] = "/") OR (s.s[0] = "\")) DO
       IF s.s[1] = "e" THEN showEntries := TRUE
+      ELSIF (s.s[1] = "v") & (s.s[2] = "6") THEN arch := RISCV64
       ELSIF s.s[1] = "v" THEN arch := RISCV
       ELSIF s.s[1] = "m" THEN arch := MIPS
       ELSIF s.s[1] = "b" THEN arch := MIPSBE
@@ -1249,6 +1277,7 @@ END MkELF64hdr;
       END;
       Texts.Scan(s)
     END;
+    IF arch = RISCV64 THEN b64 := TRUE; targetHeapAdr := 10000000H ELSE targetHeapAdr := 10000H END;
     IF ~dirSet THEN Root.Obj(archs[arch], dir); Root.RootObj(archs[arch], rootDir) END;
     IF s.class = Texts.Name THEN COPY(s.s, bootName); Texts.Scan(s) END;
     IF (s.class = Texts.Char) & (s.c = ":") THEN Texts.Scan(s);
@@ -1296,6 +1325,7 @@ BEGIN
   archs[ MIPSBE]:= "mipsbe"; tags[MIPSBE]:= 36F8H;
   archs[ PPC]:= "ppc"; tags[PPC]:= 36F7H;
   archs[ M68K]:= "m68k"; tags[M68K]:= 36F6H;
+  archs[ RISCV64]:= "riscv64"; tags[RISCV64]:= 36FEH;
   rawx := 0; halfx := 0;
   tags[0] := 1; S.GET(S.ADR(tags[0]), modeStr[0][0]); hostBig := modeStr[0][0] = 0X; tags[0] := 0;
 END rlinker.
