@@ -190,7 +190,7 @@ VAR
 BEGIN
   Files.Read(R, tag);
   IF tag = 0F5X THEN RETURN ArmSeekCmds(R) END;
-  IF (tag = 0F7X) OR (tag = 0F8X) OR (tag = 0F9X) OR (tag = 0FAX) OR (tag = 0FBX) OR (tag = 0FDX) THEN RETURN Rop2SeekCmds(R) END;
+  IF (tag >= 0F6X) & (tag <= 0FEX) & (tag # 0FCX) THEN RETURN Rop2SeekCmds(R) END;  (* m68k .. riscv64 *)
   IF tag # 0BBX THEN RETURN -1 END;
   Files.Read(R, tag); IF tag # 0AFX THEN RETURN -1 END;
   cmdAdrSize := 2;
