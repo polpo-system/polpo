@@ -11,13 +11,13 @@ MODULE VDecoder;  (* rc 20.11.89 / 5.5.93 *)  (* object model 4.12.93 *)
 
 *)
 
-  IMPORT Texts, Oberon, Viewers, MenuViewers, TextFrames, Files, Fonts, SYSTEM, Root;
+  IMPORT Texts, Oberon, Viewers, MenuViewers, TextFrames, Files, Fonts, SYSTEM, Root, Linux0;
   
   CONST
     OptionChar = "\";
     Taga=36FAH;
     Tagm=36F9H;
-    Tagv=36FDH;
+    Tagv=36FDH; Tagv64=36FEH;  (* polpo: RISC-V 64, the same instructions and their 32-bit forms *)
     ObjExt = ".Obj";
     BinExt = ".Bin";
     DecExt = ".Dec";
@@ -783,8 +783,7 @@ END MkLabels;
       c, offset, L, L1: LONGINT;
       tag, i: INTEGER;
   BEGIN
-    Root.Obj("riscv", dir);
-    fileTag:=Tagv;
+    IF Linux0.ARCH = "RISCV64" THEN Root.Obj("riscv64", dir); fileTag:=Tagv64 ELSE Root.Obj("riscv", dir); fileTag:=Tagv END;
     GetArgs(S);
     IF S.class # Texts.Name THEN RETURN END ;
     QualIdent(S.s, nameObj, dummy);
