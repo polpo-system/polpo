@@ -152,17 +152,17 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
 
     (* RV32F *)
     FLW=2007H; FSW= 2027H; 
-    RDN= 2000H; RM=RDN; (* rounding mode down *)  RNE=0;
+    RDN= 2000H; RM=RDN; (* rounding mode down, for ENTIER *)  RNE=0;  (* to nearest, for the other conversions *)
     FMADD= RNE+43H; FMSUB=RNE+47H; FNSUB=RNE+4BH; FNMADD=RNE+4FH;
     FADD*= RNE+53H; FSUB*= RNE+08000053H; FMUL*= RNE+10000053H; FDIV*=RNE+18000053H;
     FEQ*= 0A0002053H; FLT*= 0A0001053H; FLE*=0A0000053H;
-    FCVTWF*=RM+0C0000053H; FMVXS*=0E0000053H; FCVTFX*=RM+0D0000053H; FMVSX*= 0F0000053H;
+    FCVTWF*=RM+0C0000053H; FMVXS*=0E0000053H; FCVTFX*=RNE+0D0000053H; FMVSX*= 0F0000053H;
     FSGNJS*= 20000053H; FMV*=FSGNJS; FSGNJN*= 20001053H; FNEG*=FSGNJN; FSGNJX= 20002053H; FABS*=FSGNJX;
     
     (* RV32D*)
     FLD*=3007H; FSD*= 3027H; 
     fmtD=1000000H;  (* computational instructions are derived from RV32F wit fmt= fmtD *)
-    FCVTSD*= RM+40100053H;  FCVTDS*= RM+42000053H;
+    FCVTSD*= RNE+40100053H;  FCVTDS*= RM+42000053H;
     FCVTWD*= RM+0C2000053H;  FCVTDW*= RM+0D2000053H;
   
     XTRAP*=702BH;  (* custom extension to get SIGILL, trap no. starts at bit 15 *)

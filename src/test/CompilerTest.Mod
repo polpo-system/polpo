@@ -937,6 +937,18 @@ BEGIN
   RETURN k
 END ManyExits;
 
+(* conversions to REAL round to the nearest value (RISC-V rounded down: 2147483646 became 2147483520.0) *)
+PROCEDURE Rounding(): BOOLEAN;
+VAR i: LONGINT; r: REAL; x, y: LONGREAL;
+BEGIN
+  i := 2147483646; r := i;
+  IF r # 2147483648.0 THEN RETURN FALSE END;
+  i := -16777217; r := i;
+  IF r # -16777216.0 THEN RETURN FALSE END;
+  x := 1.0; y := 3.0; x := x / y; r := SHORT(x);
+  RETURN SYSTEM.VAL(LONGINT, r) = 3EAAAAABH
+END Rounding;
+
 PROCEDURE Run*;
 VAR i, j, k, bit, x: LONGINT; arr: ARRAY 20 OF LONGINT; a, r: N; mm: M; c: CHAR;
 BEGIN
@@ -1012,6 +1024,7 @@ BEGIN
   Check("a CASE over more than 256 values", CaseWide());
   Check("NEW of an open array with a computed length", NewComputed());
   Check("a LOOP with 40 EXITs", (ManyExits(1) = 1) & (ManyExits(40) = 40) & (ManyExits(99) = 40));
+  Check("conversions to REAL round to the nearest", Rounding());
   Out.String("CompilerTest: "); Out.Int(checks, 0); Out.String(" checks, "); Out.Int(fails, 0); Out.String(" failed"); Out.Ln
 END Run;
 
