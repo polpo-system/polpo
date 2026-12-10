@@ -240,11 +240,13 @@ BEGIN
 END Idle;
 
 PROCEDURE PollMouseFB;
-VAR e: InputEvent;  res: LONGINT; b: ARRAY 4 OF CHAR;
+VAR e: InputEvent;  res, n: LONGINT; b: ARRAY 4 OF CHAR; ev: ARRAY 6 OF LONGINT;
 BEGIN
+  n:= SIZE(InputEvent); IF Linux0.ARCH = "RISCV64" THEN n:= 24 END;  (* polpo: the timeval of 64-bit Linux has 16 bytes *)
   WHILE Ready(mfd, 0) DO
     IF iemouse THEN
-      res:= Linux0.Read0( mfd, SYSTEM.ADR( e), SIZE(InputEvent));
+      res:= Linux0.Read0( mfd, SYSTEM.ADR( ev), n);
+      SYSTEM.MOVE( SYSTEM.ADR( ev) + n - 8, SYSTEM.ADR( e.type), 8);  (* type, code, value *)
       IF e.type=1H THEN    (* EV_KEY *)
         IF e.value= 1 THEN  (* button press *)
           IF e.code=110H THEN INCL( keyss, 2);    (* left *)

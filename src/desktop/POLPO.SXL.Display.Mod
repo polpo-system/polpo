@@ -1794,6 +1794,7 @@ TYPE
     mmiostart, mmiolen: LONGINT;
     accel: LONGINT;
     reserved: ARRAY 3 OF INTEGER;
+    more: ARRAY 4 OF LONGINT  (* polpo: 80 bytes on 64-bit Linux *)
   END;
   fbbitfield= RECORD offset, length, msbright: LONGINT END;
   fbvarscreeninfo= RECORD
@@ -1813,6 +1814,8 @@ BEGIN
   END;
   Kernel.InstallTermHandler( CloseFB);
   res:=Linux0.IOCtl0( xfd, FBIOGETFSCREENINFO, SYSTEM.ADR( f));
+  (* polpo: on 64-bit Linux smem_start and mmio_start have 8 bytes *)
+  IF Linux0.ARCH = "RISCV64" THEN SYSTEM.GET(SYSTEM.ADR(f) + 24, f.smemlen); SYSTEM.GET(SYSTEM.ADR(f) + 48, f.linelength) END;
   res:=Linux0.IOCtl0( xfd, FBIOGETVSCREENINFO, SYSTEM.ADR( v));
   rmr:=v.red.offset; rmw:=v.red.length;
   gmr:=v.green.offset; gmw:=v.green.length;
