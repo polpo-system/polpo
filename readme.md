@@ -14,7 +14,7 @@ This is an attempt to contunie development of ETH Linux Oberon in some way.
 * Also integrate ARM and other existing compilers - done (ARM, ARMv7, RISC-V, MIPS, PowerPC, 68020).
 * Add TLS, so that polpo gets online - done (TLS 1.3 in Oberon, client and server).
 * Implement a Gemini browser - done (dcs, DCS, Pishmish).
-* Add support for aarch64 and x86_64.
+* Add support for 64-bit machines - RISC-V 64 done (32-bit addresses); aarch64 and x86_64 next.
 * Build also bootable on X86 machine version of Oberon on Linux
 * Build also bootable on some ARM devices version of Oberon on Linux
 
@@ -27,7 +27,7 @@ This is an attempt to contunie development of ETH Linux Oberon in some way.
 A recipe like `tools/build.Tool` is an Oberon text of commands, one per line, mostly
 `compiler.Compile /s src/...` in the order of the imports, ending with the link; `make` only
 runs `bin/x86/loksh < tools/build.Tool`, and you can do the same, or click the commands in the
-desktop. `make arm`, `make armv7`, `make riscv`, `make mips`, `make mipsbe`, `make ppc` and `make m68k` do
+desktop. `make arm`, `make armv7`, `make riscv`, `make riscv64`, `make mips`, `make mipsbe`, `make ppc` and `make m68k` do
 it for the other ports (see
 below). The recipes build the base system, the modules in this repository. Other software is
 in packages with repositories of their own (the servers agena and cobweb, games, image
@@ -165,7 +165,7 @@ the package tree with portia.Sync; then portia upgrades the other packages:
 git pull                                   # polpo
 bin/x86/loksh portia.Sync                  # the package tree
 bin/x86/loksh portia.Upgrade               # every installed package with a newer version
-bin/x86/loksh portia.Upgrade /arm          # the same for the ARM port (/armv7, /riscv, /mips, /mipsbe, /ppc, /m68k)
+bin/x86/loksh portia.Upgrade /arm          # the same for the ARM port (/armv7, /riscv, /riscv64, /mips, /mipsbe, /ppc, /m68k)
 ```
 
 `portia.Upgrade` also recompiles the packages you built (the remote ones) when the pull
@@ -522,6 +522,35 @@ and `rlinker`) and then `tools/riscv.Tool`. On RISC-V, `compiler.Compile` and
 `linker.Link` are the RISC-V compiler and boot linker. The runtime uses the
 Linux RV32 system calls (64-bit time, statx).
 
+### RISC-V 64
+
+polpo runs on 64-bit RISC-V (RV64) Linux with the same compiler and back end. On RV64 the back end
+uses the 32-bit forms of the arithmetic instructions (ADDW, SUBW, SLLW, MULW, DIVW and the others),
+which keep every value sign-extended in its 64-bit register: integers and pointers have 32 bits, as on
+the other ports, and all memory of polpo lies below 2 GB. The image is linked at 10000000H, the heap
+grows after it, mappings and shared memory are placed from 7E000000H down, so that the heap and the
+mappings share the space between them as on 32-bit Linux, and the stack (16 MB) lies below 7F000000H.
+The runtime copies the arguments and the environment from the stack Linux starts it with, which lies
+above 2 GB, and returns from signal handlers with a system call of its own, since the return address
+Linux gives a handler lies up there too. Object files are in `obj/riscv64/`, the static executable is
+`bin/riscv64/loksh`.
+
+```
+make riscv64          # on x86: cross compile the RISC-V 64 system
+make riscv64-native   # rebuild it with its own compiler (on x86: under qemu-riscv64)
+make riscv64-run      # start the desktop (System.Init); on x86 through qemu-riscv64
+make riscv64-shell    # console
+```
+
+`rv64compiler.Compile` is the cross compiler on x86, `compiler.Compile` the native one, and
+`rlinker.Link /v64` links the executable, a 64-bit ELF file. RV32 and RV64 objects differ (other
+instructions for the same source), so each has its own object directory; the RV32 objects do not
+change with the RV64 back end. The port has been tested under qemu-riscv64. Run it there as
+`qemu-riscv64 -B 0x100000000 bin/riscv64/loksh`, as the make targets do (or set
+`QEMU_GUEST_BASE=0x100000000`, for example when binfmt starts qemu): qemu-riscv64 is a static
+program, Linux puts its heap anywhere in the first gigabyte, and without -B the heap of polpo can
+run into it.
+
 ### MIPS
 
 polpo runs on 32-bit little-endian MIPS (mipsel) Linux, with the same ROP2
@@ -630,7 +659,7 @@ that is not positive, while the x86 compiler computes the floored result.
 * `src/common` - modules shared by console and desktop (Files, Texts0, Oberon0, ...)
 * `src/desktop` - desktop modules shared by all architectures; `src/desktop/<arch>` -
   architecture dependent desktop modules (XCompiler, ACompiler, RCompiler, decoders, browsers, System on RISC-V)
-* `tools/` - `.Tool` texts, including the build recipes `build.Tool`, `arm-cross.Tool`, `arm.Tool`, `rop2-cross.Tool`, `riscv.Tool`, `mips.Tool`, `mipsbe.Tool`, `ppc.Tool`, `m68k.Tool` and `armv7.Tool`
+* `tools/` - `.Tool` texts, including the build recipes `build.Tool`, `arm-cross.Tool`, `arm.Tool`, `rop2-cross.Tool`, `riscv.Tool`, `riscv64.Tool`, `mips.Tool`, `mipsbe.Tool`, `ppc.Tool`, `m68k.Tool` and `armv7.Tool`
 * `share/` - data files (`Default.Pal`, `OPA.Data`, `System.Text`, ...)
 * `fonts/`, `texts/` - fonts and documentation texts; `Oberon.Text` is the configuration
 
