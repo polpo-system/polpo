@@ -133,22 +133,21 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     (* register usage *)
     TempReg* = 0; VarReg* = 1; FrozenReg* = 2; (* register classes *)
     
-    B32=0; (* if 8: use 32bit instructions  on risc-v64*)
+    (* polpo: ADDI, the shifts, ADD, SUB, MUL, DIVV, DIVU, REM and REMU are variables: on RISC-V 64 (option rv64)
+      they are the 32-bit forms (ADDIW, ADDW, ...), which keep 32-bit values sign-extended in the 64-bit registers *)
     (* RV32I Base opcodes *)
     LUI=37H; AUIPC*=17H; JAL*=6FH; JALR*=67H;
     BEQ*=63H; BNE*=1063H; BLT*=4063H; BGE*=5063H; BLTU*=6063H; BGEU*=7063H;
     LB*=3H; LH*=1003H; LW*=2003H; LBU*=4003H; LHU*=5003H;
     SB*=23H; SH*=1023H; SW*=2023H;
-    ADDI*= 13H+B32; SLTI*=2013H; SLTIU*=3013H; XORI*=4013H; ORI*=6013H; ANDI*=7013H;
-    SLLI*= 1013H+B32; SRLI*= 5013H+B32; SRAI*=40005013H+B32;
-    ADD*= 33H+B32; SUB*=40000033H+B32; SLL*=1033H+B32; SLT*=2033H; SLTU*=3033H; XOR*=4033H; SRL*=5033H+B32; SRA*=40005033H+B32;
+    SLTI*=2013H; SLTIU*=3013H; XORI*=4013H; ORI*=6013H; ANDI*=7013H;
+    SLT*=2033H; SLTU*=3033H; XOR*=4033H;
     ORR*=6033H; AND*=7033H;
     ECALL=73H; SBREAK=100073H;
     NOP* = 13H; (* ADDI  0, 0, 0 *)
 
     (* RV32M *)
-    MUL= 02000033H+B32; MULH=02001033H; MULHSU=02004033H; MULHU=02003033H;
-    DIVV=02004033H+B32; DIVU=02005033H+B32; REM=02006033H+B32; REMU=02007033H+B32;
+    MULH=02001033H; MULHSU=02004033H; MULHU=02003033H;
 
     (* RV32F *)
     FLW=2007H; FSW= 2027H; 
@@ -182,6 +181,9 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     NoShift = MAX(INTEGER);
 
   VAR
+    ADDI-, SLLI-, SRLI-, SRAI-, ADD-, SUB-, SLL-, SRL-, SRA-: LONGINT;  (* polpo: set by Init *)
+    MUL, DIVV, DIVU, REM, REMU: LONGINT;
+    rv64-: BOOLEAN;  (* polpo: RISC-V 64 with 32-bit addresses (option rv64) *)
     locUsedR, calleesUsedR, mayBeUsedR, tempLiveR, permLiveR, frozenR: SET;  (* r IN frozenR => r IN tempLiveR *)
     locUsedF, calleesUsedF, mayBeUsedF, tempLiveF, permLiveF: SET;
     saved: RegSet;
@@ -1028,8 +1030,8 @@ END PutTrap;
       saveR := {}; saveF := {}
     END ;
     IF dynArrCopied THEN
-      IF code[resCallArea] MOD IMM20 =10113H+B32 THEN  (* ADDI sp, sp, 0 from OPC.Enter *)
-        code[resCallArea] := 10113H+B32 - callArea * IMM20;
+      IF code[resCallArea] MOD IMM20 =10100H+ADDI THEN  (* ADDI sp, sp, 0 from OPC.Enter *)
+        code[resCallArea] := 10100H+ADDI - callArea * IMM20;
       ELSE OPM.err(920); OPM.LogWHex( code[resCallArea]);
       END;
     END ;
@@ -1123,7 +1125,7 @@ END PutTrap;
     INC(saveSize, argSize);
     IF saveSize > callArea THEN callArea := saveSize END ;
     IF patch # 0 THEN
-      IF code[patch] MOD IMM20 =10113H+B32 THEN  (* was 0E8E93H ADDI sp, sp, imm  *)
+      IF code[patch] MOD IMM20 =10100H+ADDI THEN  (* was 0E8E93H ADDI sp, sp, imm  *)
         code[patch] := code[patch] MOD IMM20 - saveSize * IMM20;
         OPM.err(-715);
       ELSE OPM.err(-916); OPM.LogWHex( code[patch]);
@@ -1438,9 +1440,14 @@ END PutTrap;
   END OutCode;
 
   PROCEDURE Init*(opt: SET);
-    CONST intprinf = 6; cendian = 10;
+    CONST intprinf = 6; cendian = 10; rv64opt = 12;
+    VAR w: LONGINT;
   BEGIN
     InterProcInf := intprinf IN opt;
+    rv64 := rv64opt IN opt; IF rv64 THEN w := 8 ELSE w := 0 END;  (* 8: OP-IMM-32 and OP-32, the W forms *)
+    ADDI := 13H + w; SLLI := 1013H + w; SRLI := 5013H + w; SRAI := 40005013H + w;
+    ADD := 33H + w; SUB := 40000033H + w; SLL := 1033H + w; SRL := 5033H + w; SRA := 40005033H + w;
+    MUL := 02000033H + w; DIVV := 02004033H + w; DIVU := 02005033H + w; REM := 02006033H + w; REMU := 02007033H + w;
     pc := 0; level := 0; sb := 0; conx := 0; shiftx := 0; curshiftx := NoShift;
     IF NEWDATA THEN conx:=LEN(constant) END;
     CodeOvF := FALSE; RegsSaved := FALSE; stackExt := 0;
