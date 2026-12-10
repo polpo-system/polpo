@@ -583,6 +583,13 @@ BEGIN
   SYSTEM.CODE( SC); SYSTEM.CODE( BNSLR); SYSTEM.CODE( NEG3); SYSTEM.CODE( BLR)
 END PidfdOpen0;
 
+(** polpo: called by the Kernel at the start with the stack pointer Linux gave: where argc, the arguments and the
+  environment are, as 32-bit words and pointers (here where Linux left them) *)
+PROCEDURE Start*( sp: LONGINT): LONGINT;
+BEGIN
+  RETURN sp
+END Start;
+
 PROCEDURE CopyRegs*( sc: SigContext);
 VAR i: LONGINT;
 BEGIN

@@ -70,6 +70,7 @@ CONST
   TRACE= "Kernel.Log";
   ARMv7="ARMv7";
   RISCV="RISC-V";
+  RISCV64="RISCV64";  (* polpo: RISC-V 64 with 32-bit addresses, as RISC-V *)
   MIPS="MIPS";
   MIPSBE="MIPSBE";  (* polpo: MIPS big-endian, treated as MIPS *)
   PPC="PPC";  (* polpo: PowerPC, 32-bit *)
@@ -212,6 +213,7 @@ VAR
 (** WriteChar - Write a character to the trace output *)
 
   StackOrg*, siglevel: LONGINT;
+  ArgBase: LONGINT;  (* polpo: argc, the arguments and the environment, as 32-bit words (Linux0.Start) *)
   inGC: BOOLEAN;  (** executing inside GC? *)  (* polpo: the ctrl-break flag is Linux0.break *)
   traphandler, defaulttraphandler: TrapHandler;
   loop: Proc;
@@ -485,7 +487,7 @@ BEGIN
       then the integer registers, on MIPS from 31 down, on RISC-V from 1 up *)
     i:=0;
     REPEAT IF ODD(ASH(savef, -i)) THEN INC(adr, 8) END; INC(i) UNTIL i=32;
-    IF Linux0.ARCH=RISCV THEN i:=1;
+    IF (Linux0.ARCH=RISCV) OR (Linux0.ARCH=RISCV64) THEN i:=1;
       REPEAT IF ODD(ASH(saver, -i)) THEN SYSTEM.GET( adr, Linux0.Regs[ i]); INC(adr, 4) END; INC(i) UNTIL i=32
     ELSE i:=31;
       REPEAT
@@ -723,7 +725,7 @@ BEGIN
     WriteHex( j, 9); WriteLn;
     IF Linux0.ARCH=ARMv7 THEN
       IF j DIV IMM20= Linux0.XTRAP DIV IMM20 THEN trap:= j DIV 100H MOD IMM12; IF trap=255 THEN trap:=MAX(INTEGER) END END;
-    ELSIF Linux0.ARCH=RISCV THEN
+    ELSIF (Linux0.ARCH=RISCV) OR (Linux0.ARCH=RISCV64) THEN
       IF j MOD 8000H= Linux0.XTRAP THEN trap:= ASH(j, -15) END;
     END;
   END;
@@ -1646,7 +1648,7 @@ PROCEDURE GetArg*(n: LONGINT; VAR val: ARRAY OF CHAR);
 VAR l, m: LONGINT; c: CHAR;
 BEGIN
   IF (n>=0) & (n<NoOfArgs) THEN
-    SYSTEM.GET( StackOrg+(n+1)*(Linux0.RegSize DIV 8), l);
+    SYSTEM.GET( ArgBase+(n+1)*(Linux0.RegSize DIV 8), l);
     m:=0;
     REPEAT
       SYSTEM.GET( l, c);
@@ -1690,7 +1692,7 @@ PROCEDURE GetConfig*(env: ARRAY OF CHAR; VAR val: ARRAY OF CHAR);
 VAR sadr, j, n: LONGINT; ch: CHAR;
 BEGIN  (* stack layout at http://asm.sourceforge.net/articles/startup.html *)
   WriteString(env); WriteChar("=");
-  sadr:=StackOrg+(NoOfArgs+2)*(Linux0.RegSize DIV 8);
+  sadr:=ArgBase+(NoOfArgs+2)*(Linux0.RegSize DIV 8);
   SYSTEM.GET( sadr, n);
   WHILE n#0  DO  
     SYSTEM.GET(n, ch);
@@ -1783,7 +1785,8 @@ BEGIN
   IF traceheap # {} THEN
     WriteString("StackOrg "); WriteHex( StackOrg, 8);  WriteHex(SYSTEM.ADR(StackOrg), 9); WriteLn;
   END;
-  SYSTEM.GET(StackOrg, NoOfArgs);
+  ArgBase := Linux0.Start(StackOrg);  (* polpo: on RISC-V 64 copied from the stack of Linux, above 2 GB *)
+  SYSTEM.GET(ArgBase, NoOfArgs);
   CmdLine;
   Idle:= Idle0;
   InitRuntime;

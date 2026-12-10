@@ -799,6 +799,13 @@ BEGIN
   SYSTEM.CODE( 00021022H);        (* SUB R2, 0, R2, branch delay slot  *)
 END PidfdOpen0;
 
+(** polpo: called by the Kernel at the start with the stack pointer Linux gave: where argc, the arguments and the
+  environment are, as 32-bit words and pointers (here where Linux left them) *)
+PROCEDURE Start*( sp: LONGINT): LONGINT;
+BEGIN
+  RETURN sp
+END Start;
+
 (*
 PROCEDURE SignalHandler;  (* adr @224 *)
 VAR trap, i, j: LONGINT; sc: SigContext; ch: CHAR; si: SigInfo;  (* adjust distance when size of vars changed *)
