@@ -1445,7 +1445,7 @@ BEGIN
 END InternAtomX11;
 
 PROCEDURE OpenWindowX11;
-VAR b: ARRAY 24 OF LONGINT; i, res: LONGINT; str: ARRAY 8 OF CHAR;
+VAR b: ARRAY 24 OF LONGINT; i, res, n: LONGINT; str: ARRAY 8 OF CHAR; arch: ARRAY 12 OF CHAR;
 BEGIN
   iwid:= r1data.ridbase+11235H;
   pid:= iwid+1;  gcpid:=pid+1;
@@ -1533,9 +1533,10 @@ BEGIN
   b[ 2]:= 39;  (* WM_NAME *)
   b[ 3]:= 31;  (* String *)
   b[ 4]:= Bytes(8, 0, 0, 0);  (* format *)
-  b[ 5]:= 25;
+  COPY( Linux0.ARCH, arch); n := 0; WHILE (n < 8) & (arch[n] # 0X) DO INC( n) END;
+  b[ 5]:= 19 + n;
   SYSTEM.MOVE( SYSTEM.ADR( Kernel.version), SYSTEM.ADR(b[ 6]), 19);
-  SYSTEM.MOVE( SYSTEM.ADR( Linux0.ARCH), SYSTEM.ADR(b[ 10])+3, 6);
+  SYSTEM.MOVE( SYSTEM.ADR( arch), SYSTEM.ADR(b[ 10])+3, n);
 
 (*
   b[ 6]:= ORD("E")+ORD("T")*100H+ORD("H")*10000H+ORD(" ")*1000000H;
