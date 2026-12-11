@@ -949,6 +949,14 @@ BEGIN
   RETURN SYSTEM.VAL(LONGINT, r) = 3EAAAAABH
 END Rounding;
 
+(* LONGREAL compares joined by & and OR keep their size (AArch64 compared the low halves: 10.0D0 = 0.0) *)
+PROCEDURE RealConds(): BOOLEAN;
+VAR i: LONGINT; x: LONGREAL;
+BEGIN
+  i := 1; x := 10.0D0;
+  RETURN ~((i = 1) & (x = 0.0D0)) & ~((i = 0) OR (x = 0.0D0)) & (i = 1) & (x = 10.0D0)
+END RealConds;
+
 PROCEDURE Run*;
 VAR i, j, k, bit, x: LONGINT; arr: ARRAY 20 OF LONGINT; a, r: N; mm: M; c: CHAR;
 BEGIN
@@ -1025,6 +1033,7 @@ BEGIN
   Check("NEW of an open array with a computed length", NewComputed());
   Check("a LOOP with 40 EXITs", (ManyExits(1) = 1) & (ManyExits(40) = 40) & (ManyExits(99) = 40));
   Check("conversions to REAL round to the nearest", Rounding());
+  Check("LONGREAL compares after & and OR", RealConds());
   Out.String("CompilerTest: "); Out.Int(checks, 0); Out.String(" checks, "); Out.Int(fails, 0); Out.String(" failed"); Out.Ln
 END Run;
 
