@@ -1,4 +1,4 @@
-MODULE rcompiler;  (** command-line frontend of the ROP2 compilers: MIPS, RISC-V, RISC-V 64, ARMv7, AArch64, PowerPC, 68020 *)
+MODULE rcompiler;  (** command-line frontend of the ROP2 compilers: MIPS, RISC-V, RISC-V 64, ARMv7, AArch64, x86-64, PowerPC, 68020 *)
 (* after RCompiler (ROP2), RC 6.3.89 / 17.6.93, p.m. 2017-06-12 *)
   IMPORT
     OPM := ROPM, OPT := ROPT, OPP := ROPP, Modules, Linux0, Root,
@@ -6,7 +6,7 @@ MODULE rcompiler;  (** command-line frontend of the ROP2 compilers: MIPS, RISC-V
 
   CONST
     mipstag* = 0F9X; armv7tag* = 0FBX; riscvtag* = 0FDX; mipsbetag* = 0F8X; ppctag* = 0F7X;
-    riscv64tag* = 0FEX; aarch64tag* = 0FCX;  (* polpo *)
+    riscv64tag* = 0FEX; aarch64tag* = 0FCX; amd64tag* = 0F4X;  (* polpo *)
     (* compiler options *)
     inxchk = 0; ovflchk = 1; ranchk = 2; typchk = 3; newsf = 4; ptrinit = 5;
     intprinf = 6; assert = 7; findpc = 8; extsf = 9; softdiv = 10; bigend = 11; rv64 = 12;
@@ -131,6 +131,7 @@ MODULE rcompiler;  (** command-line frontend of the ROP2 compilers: MIPS, RISC-V
     Out.String("  /k       68020 and later, with an FPU, obj/m68k/"); Out.Ln;
     Out.String("  /v64     RISC-V 64, 32-bit addresses, obj/riscv64/"); Out.Ln;
     Out.String("  /a64     AArch64, 32-bit addresses, obj/aarch64/"); Out.Ln;
+    Out.String("  /x64     x86-64, 32-bit addresses, obj/amd64/"); Out.Ln;
     Out.Ln;
     Out.String("Options (prefix with / or \, each toggles its default):"); Out.Ln;
     Out.String("  /x       index checks (on)"); Out.Ln;
@@ -170,6 +171,7 @@ MODULE rcompiler;  (** command-line frontend of the ROP2 compilers: MIPS, RISC-V
     ELSIF Linux0.ARCH = "ARMv7" THEN SetTarget("ARMv7", "AOPV", "armv7", armv7tag)
     ELSIF Linux0.ARCH = "RISCV64" THEN SetTarget("RISCV64", "VOPV", "riscv64", riscv64tag)
     ELSIF Linux0.ARCH = "AARCH64" THEN SetTarget("AARCH64", "QOPV", "aarch64", aarch64tag)
+    ELSIF Linux0.ARCH = "AMD64" THEN SetTarget("AMD64", "YOPV", "amd64", amd64tag)
     ELSE SetTarget("RISC-V", "VOPV", "riscv", riscvtag)
     END
   END SetHostTarget;
@@ -200,6 +202,7 @@ MODULE rcompiler;  (** command-line frontend of the ROP2 compilers: MIPS, RISC-V
       ELSIF name = "/k" THEN SetTarget("M68K", "KOPV", "m68k", 0F6X)
       ELSIF name = "/v64" THEN SetTarget("RISCV64", "VOPV", "riscv64", riscv64tag)
       ELSIF name = "/a64" THEN SetTarget("AARCH64", "QOPV", "aarch64", aarch64tag)
+      ELSIF name = "/x64" THEN SetTarget("AMD64", "YOPV", "amd64", amd64tag)
       ELSIF ((name[0] = "/") OR (name[0] = "\")) & (name[1] = "P") THEN
         i := 2; WHILE (name[i] # 0X) & (i-2 < LEN(dir)-1) DO dir[i-2] := name[i]; INC(i) END;
         dir[i-2] := 0X
@@ -216,7 +219,7 @@ MODULE rcompiler;  (** command-line frontend of the ROP2 compilers: MIPS, RISC-V
     END
   END CompileTarget;
 
-  (** Compile for the host architecture unless /v, /m, /a, /w, /k, /v64 or /a64 is given. *)
+  (** Compile for the host architecture unless /v, /m, /a, /w, /k, /v64, /a64 or /x64 is given. *)
   PROCEDURE Compile*;
   BEGIN
     SetHostTarget; CompileTarget

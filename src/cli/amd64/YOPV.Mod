@@ -13,7 +13,8 @@ MODULE YOPV;  (* RC 14.3.90 / 17.6.93 *)  (* object model 4.12.93 *)
   2016-03-29  allocating 1st and 2nd FP parameters always in FP reg
   2016-11-19  MOPV and VOPV and AOPV are exactly same
 
-  polpo: the AArch64 tree walker, VOPV with YOPL and YOPC.
+  polpo: the x86-64 tree walker, VOPV with YOPL and YOPC; three parameters in registers (r8..r10, xmm0..xmm2),
+  the variables below the return address (FP-8).
 *)
 
   IMPORT OPM := ROPM, OPB:=ROPB, OPT := ROPT, OPL := YOPL, OPC := YOPC, SYSTEM;
@@ -200,7 +201,7 @@ MODULE YOPV;  (* RC 14.3.90 / 17.6.93 *)  (* object model 4.12.93 *)
       
     PROCEDURE Alloc(ps, vs: LONGINT);
     BEGIN
-      IF  (padr + ps <= 16) & (ps <= 8) THEN
+      IF  (padr + ps <= 12) & (ps <= 8) THEN
         IF (typ^.form IN realSet) & (par^.mode # VarPar) THEN
           IF  (f <= OPL.ARF+2 ) THEN par^.adr := f  (* reg nr *); INC(f, OPL.FPRegDist);
           ELSE par^.adr := padr + 64 (* not register-passed *);
@@ -220,7 +221,7 @@ MODULE YOPV;  (* RC 14.3.90 / 17.6.93 *)  (* object model 4.12.93 *)
     IF (proc # NIL) & (slNeeded IN proc^.conval^.setval) THEN padr := 4; regnr:=OPL.ARI-1;  (* static link, passed on stack*)
     ELSE padr := 0; regnr:=OPL.ARI; 
     END ;
-    vadr := 0; par := firstPar; f := OPL.ARF;
+    vadr := -8; par := firstPar; f := OPL.ARF;  (* the return address at FP-8 *)
     WHILE par # NIL DO
       typ := par^.typ; c := typ^.comp; TypeAlloc(typ);
       IF c = DynArr THEN Alloc(typ^.size, 0)
@@ -682,8 +683,8 @@ MODULE YOPV;  (* RC 14.3.90 / 17.6.93 *)  (* object model 4.12.93 *)
   PROCEDURE Found(pcOffset: INTEGER);
     VAR i, at: LONGINT;
   BEGIN
-    IF findpc & (OPL.pc > OPM.breakpc DIV 4) & OPM.noerr & (nmarks > 0) THEN
-      at := OPM.breakpc DIV 4 + pcOffset; i := 0;
+    IF findpc & (OPL.pc > OPM.breakpc) & OPM.noerr & (nmarks > 0) THEN
+      at := OPM.breakpc + pcOffset; i := 0;
       WHILE (i < nmarks - 1) & (markPc[i] <= at) DO INC(i) END;
       OPM.Mark(255, markPos[i])
     END;
@@ -860,7 +861,7 @@ MODULE YOPV;  (* RC 14.3.90 / 17.6.93 *)  (* object model 4.12.93 *)
             | (*SYSTEM*)sysnewfn:
                 calleeUsed := OPL.defaultCalleeUsed; INCL(calleeUsed.r, OPL.RRI);
                 OPL.SaveRegisters(calleeUsed, 8, saved, live);  (* argsize aligned to 8 *)
-                expr(n^.right, y, 4); OPC.SYSnew(y);
+                expr(n^.right, y, OPL.ARI); OPC.SYSnew(y);  (* polpo: the argument register of Kernel.NewSys *)
                 y.typ := x.typ; OPL.RestoreRegisters(y, 8, saved, live);
                 OPC.Assign(x, y, rt)
             END
