@@ -165,6 +165,7 @@ VAR
   StackOrg*: LONGINT;  (** highest address on stack (single-process system); polpo: set by Kernel *)
   Regs*: ARRAY 32 OF LONGINT;
   FRegs*: ARRAY 64 OF LONGINT;
+  brkEnd, brkMapped: LONGINT;  (* polpo: the break of Brk0, the end of its mappings *)
 
 PROCEDURE Exit0*(status: LONGINT);
 CONST EXIT0= 1;
@@ -332,11 +333,36 @@ BEGIN
   RETURN Writev( fd, SYSTEM.ADR( v[0]), cnt)
 END Writev0;
 
-PROCEDURE Brk0*( adr: LONGINT):LONGINT;
+PROCEDURE Unmap( addr, len: LONGINT): LONGINT;
 BEGIN
-  SYSTEM.PUTREG( NRR, 214);    (* brk *)
+  SYSTEM.PUTREG( NRR, 215);        (* munmap *)
   SYSTEM.CODE( SVC);
   SYSTEM.CODE( RET);
+END Unmap;
+
+PROCEDURE ^Mmap( addr, len, prot, flags, fd, off: LONGINT):LONGINT;
+
+(* polpo: brk of a heap that follows the image (its end is the p_memsz of the ELF header, at 10000000H + 104), grown by
+  mappings there: Linux puts the break of a 64-bit program anywhere in the first gigabyte above the image, and the
+  heap would have that much less room below 2 GB. As brk: the new break, or the old one when the place is taken *)
+PROCEDURE Brk0*( adr: LONGINT):LONGINT;
+CONST FixedNoReplace = 100000H;  (* MAP_FIXED_NOREPLACE; a kernel before 4.17 takes the address as a hint *)
+VAR size, r: LONGINT;
+BEGIN
+  IF brkMapped = 0 THEN
+    SYSTEM.GET( MmapLow + 104, r); brkMapped := (MmapLow + r + PageSize - 1) DIV PageSize * PageSize; brkEnd := brkMapped
+  END;
+  IF adr > brkMapped THEN
+    size := (adr - brkMapped + PageSize - 1) DIV PageSize * PageSize;
+    r := Mmap( brkMapped, size, 7, MAPPRIVATE + MAPANONYMOUS + FixedNoReplace, -1, 0);
+    IF r # brkMapped THEN
+      IF r >= 0 THEN r := Unmap( r, size) END;
+      RETURN brkEnd
+    END;
+    INC( brkMapped, size)
+  END;
+  IF adr >= brkEnd THEN brkEnd := adr END;
+  RETURN brkEnd
 END Brk0;
 (*
 PROCEDURE Creat0*( name, mode: LONGINT): LONGINT;
