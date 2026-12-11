@@ -1528,12 +1528,13 @@ BEGIN
   X11Err(4);
 
 (* ChangeProperty name Window *)
-  b[ 0]:= Req(18, 0, 13);
+  COPY( Linux0.ARCH, arch); n := 0; WHILE (n < 8) & (arch[n] # 0X) DO INC( n) END;
+  b[ 0]:= Req(18, 0, 6 + (19 + n + 3) DIV 4);  (* polpo: 6 words, then the title in words: a longer request is refused
+    (BadLength), and the error comes in front of the next reply *)
   b[ 1]:= wid;
   b[ 2]:= 39;  (* WM_NAME *)
   b[ 3]:= 31;  (* String *)
   b[ 4]:= Bytes(8, 0, 0, 0);  (* format *)
-  COPY( Linux0.ARCH, arch); n := 0; WHILE (n < 8) & (arch[n] # 0X) DO INC( n) END;
   b[ 5]:= 19 + n;
   SYSTEM.MOVE( SYSTEM.ADR( Kernel.version), SYSTEM.ADR(b[ 6]), 19);
   SYSTEM.MOVE( SYSTEM.ADR( arch), SYSTEM.ADR(b[ 10])+3, n);
@@ -1546,7 +1547,7 @@ BEGIN
   b[10]:= ORD(Linux0.VERSION[3])+ORD(Linux0.VERSION[4])*100H+ORD(Linux0.VERSION[5])*10000H+ORD(Kernel.version[6])*1000000H;
   b[11]:= ORD(Kernel.version[7])+ORD(Kernel.version[8])*100H+ORD(Kernel.version[9])*10000H+0;
 *)
-  res:=Linux0.Write0( xfd, SYSTEM.ADR(b),  52);
+  res:=Linux0.Write0( xfd, SYSTEM.ADR(b),  (6 + (19 + n + 3) DIV 4) * 4);
   X11Err(5);
 
 (* Change Property disable resize *)
