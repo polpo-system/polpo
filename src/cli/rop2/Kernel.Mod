@@ -71,6 +71,7 @@ CONST
   ARMv7="ARMv7";
   RISCV="RISC-V";
   RISCV64="RISCV64";  (* polpo: RISC-V 64 with 32-bit addresses, as RISC-V *)
+  AARCH64="AARCH64";  (* polpo: AArch64 with 32-bit addresses; frames saved as on the PowerPC *)
   MIPS="MIPS";
   MIPSBE="MIPSBE";  (* polpo: MIPS big-endian, treated as MIPS *)
   PPC="PPC";  (* polpo: PowerPC, 32-bit *)
@@ -478,7 +479,8 @@ BEGIN
       IF ODD(ASH(saver, -i)) THEN SYSTEM.GET( adr, Linux0.Regs[ i]); INC(adr, 4); END;
       INC(i);
     UNTIL i=15;
-  ELSIF Linux0.ARCH=PPC THEN  (* polpo: POPL.SaveRegs, the floating point registers first, then r0 (the return address) up *)
+  ELSIF (Linux0.ARCH=PPC) OR (Linux0.ARCH=AARCH64) THEN  (* polpo: POPL/QOPL.SaveRegs, the floating point registers first,
+      then the integer registers up (r0 or x30 the return address) *)
     i:=0;
     REPEAT IF ODD(ASH(savef, -i)) THEN INC(adr, 8) END; INC(i) UNTIL i=32;
     i:=0;
@@ -727,6 +729,8 @@ BEGIN
       IF j DIV IMM20= Linux0.XTRAP DIV IMM20 THEN trap:= j DIV 100H MOD IMM12; IF trap=255 THEN trap:=MAX(INTEGER) END END;
     ELSIF (Linux0.ARCH=RISCV) OR (Linux0.ARCH=RISCV64) THEN
       IF j MOD 8000H= Linux0.XTRAP THEN trap:= ASH(j, -15) END;
+    ELSIF Linux0.ARCH=AARCH64 THEN  (* polpo: UDF #nr *)
+      IF j DIV 10000H = 0 THEN trap:= j END;
     END;
   END;
 
@@ -1775,6 +1779,7 @@ END InitTrap;
 BEGIN
   SYSTEM.GETREG( Linux0.SP, StackOrg);  (* SP *)
   IF Linux0.ARCH = M68K THEN INC(StackOrg, 4)  (* polpo: LINK A6, #0 of this body *)
+  ELSIF Linux0.ARCH = AARCH64 THEN StackOrg := 7EFFFFF0H  (* polpo: where the entry code of rlinker puts the stack *)
   ELSE INC(StackOrg, 18H)  (* diff between SP and FP *)
   END;
   Linux0.StackOrg := StackOrg;  (* polpo: also in Linux0, as on x86 and ARM *)

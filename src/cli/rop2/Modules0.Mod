@@ -732,6 +732,7 @@ BEGIN  (* entry of boot file, must not return *)
   ELSIF Linux0.ARCH = "MIPS" THEN objPath := "obj/mips/"; Root.RootObj("mips", rootPath)
   ELSIF Linux0.ARCH = "RISC-V" THEN objPath := "obj/riscv/"; Root.RootObj("riscv", rootPath)
   ELSIF Linux0.ARCH = "RISCV64" THEN objPath := "obj/riscv64/"; Root.RootObj("riscv64", rootPath)
+  ELSIF Linux0.ARCH = "AARCH64" THEN objPath := "obj/aarch64/"; Root.RootObj("aarch64", rootPath)
   ELSE objPath := "obj/armv7/"; Root.RootObj("armv7", rootPath)
   END
 END Modules0.
