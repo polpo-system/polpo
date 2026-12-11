@@ -3,7 +3,7 @@
 This note is for those who want to write modules and commands of their own for polpo. It explains
 how a command is called and how it gets its parameters, where the compiled objects go, what
 happens when a command is stopped, how a command can do several things at once, and how to write
-code that the compilers of all ten ports accept. If Oberon is new to you, read
+code that the compilers of all eleven ports accept. If Oberon is new to you, read
 gentle-introduction.md first; it shows the same things more slowly.
 
 ## Modules and commands
@@ -38,8 +38,8 @@ Nowadays every port writes a separate .Sym.) Choose names that polpo does not us
 says "module not found" for a free one.
 
 The other ports have their own compilers: acompiler for ARM, a7compiler for ARMv7, rvcompiler for
-RISC-V, rv64compiler for RISC-V 64, a64compiler for AArch64, mcompiler for MIPS, pcompiler for
-PowerPC and kcompiler for the 68020. All of them also run on x86 as cross compilers. A module is loaded the first time one of its
+RISC-V, rv64compiler for RISC-V 64, a64compiler for AArch64, x64compiler for x86-64, mcompiler for
+MIPS, pcompiler for PowerPC and kcompiler for the 68020. All of them also run on x86 as cross compilers. A module is loaded the first time one of its
 commands is called, or when a module that imports it is loaded; its body (the statements between
 BEGIN and END Name.) runs then, once.
 
@@ -860,9 +860,9 @@ command that makes a program and starts it, or looks into it first, reads it wit
 
 ## Code that compiles on all ports
 
-polpo has seven compilers, and they do not all accept the same language. The ARM compiler is an
+polpo has nine compilers, and they do not all accept the same language. The ARM compiler is an
 Oberon-1 compiler with some Oberon-2 added, the x86 one knows most of Oberon-2, the ROP2 compilers
-(ARMv7, AArch64, RISC-V 32 and 64, MIPS, PowerPC, 68020) something in between. All of them take type-bound procedures
+(ARMv7, AArch64, x86-64, RISC-V 32 and 64, MIPS, PowerPC, 68020) something in between. All of them take type-bound procedures
 (the x86 compiler with the option /2), super calls (r.Proc^()), WITH with several guards and an ELSE,
 and read-only exports (-), which other modules can read but not change. A module that keeps to the
 following compiles with all of them:
