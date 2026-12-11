@@ -11,10 +11,10 @@ This is an attempt to contunie development of ETH Linux Oberon in some way.
 * Create a minimal Oberon OS that runs over Linux - only minimal set of modules. - done.
 * Add package manager to add packages over the network - done (portia).
 * Create a ports tree of package recipies - done (arden).
-* Also integrate ARM and other existing compilers - done (ARM, ARMv7, RISC-V, MIPS, PowerPC, 68020).
+* Also integrate ARM and other existing compilers - done (ARM, ARMv7, RISC-V, MIPS, PowerPC, 68020); new back ends for RISC-V 64 and AArch64.
 * Add TLS, so that polpo gets online - done (TLS 1.3 in Oberon, client and server).
 * Implement a Gemini browser - done (dcs, DCS, Pishmish).
-* Add support for 64-bit machines - RISC-V 64 done (32-bit addresses); aarch64 and x86_64 next.
+* Add support for 64-bit machines - RISC-V 64 and AArch64 done (32-bit addresses); x86_64 next.
 * Build also bootable on X86 machine version of Oberon on Linux
 * Build also bootable on some ARM devices version of Oberon on Linux
 
@@ -27,7 +27,7 @@ This is an attempt to contunie development of ETH Linux Oberon in some way.
 A recipe like `tools/build.Tool` is an Oberon text of commands, one per line, mostly
 `compiler.Compile /s src/...` in the order of the imports, ending with the link; `make` only
 runs `bin/x86/loksh < tools/build.Tool`, and you can do the same, or click the commands in the
-desktop. `make arm`, `make armv7`, `make riscv`, `make riscv64`, `make mips`, `make mipsbe`, `make ppc` and `make m68k` do
+desktop. `make arm`, `make armv7`, `make aarch64`, `make riscv`, `make riscv64`, `make mips`, `make mipsbe`, `make ppc` and `make m68k` do
 it for the other ports (see
 below). The recipes build the base system, the modules in this repository. Other software is
 in packages with repositories of their own (the servers agena and cobweb, games, image
@@ -165,7 +165,7 @@ the package tree with portia.Sync; then portia upgrades the other packages:
 git pull                                   # polpo
 bin/x86/loksh portia.Sync                  # the package tree
 bin/x86/loksh portia.Upgrade               # every installed package with a newer version
-bin/x86/loksh portia.Upgrade /arm          # the same for the ARM port (/armv7, /riscv, /riscv64, /mips, /mipsbe, /ppc, /m68k)
+bin/x86/loksh portia.Upgrade /arm          # the same for the ARM port (/armv7, /aarch64, /riscv, /riscv64, /mips, /mipsbe, /ppc, /m68k)
 ```
 
 `portia.Upgrade` also recompiles the packages you built (the remote ones) when the pull
@@ -551,6 +551,29 @@ change with the RV64 back end. The port has been tested under qemu-riscv64. Run 
 program, Linux puts its heap anywhere in the first gigabyte, and without -B the heap of polpo can
 run into it.
 
+### AArch64
+
+polpo runs on 64-bit ARM (AArch64) Linux, the Raspberry Pi 3 and later, the PinePhone and other boards
+and phones with a 64-bit kernel. The compiler is the ROP2 front end with the AArch64 back end
+`QOPL`..`QOPV`, made from the PowerPC one. As on RISC-V 64, integers and pointers have 32 bits: the
+back end uses the 32-bit forms of the instructions (the W registers), which clear the upper half of
+a register, so that a register holding an address is that address as a 64-bit one, and all memory
+of polpo lies below 2 GB, in the same places as on RISC-V 64. A REAL is single precision in the S
+registers, a LONGREAL double precision in the D registers. Object files are in `obj/aarch64/`, the
+static executable is `bin/aarch64/loksh`.
+
+```
+make aarch64          # on x86: cross compile the AArch64 system
+make aarch64-native   # rebuild it with its own compiler (on x86: under qemu-aarch64)
+make aarch64-run      # start the desktop (System.Init); on x86 through qemu-aarch64
+make aarch64-shell    # console
+```
+
+`a64compiler.Compile` is the cross compiler on x86, `compiler.Compile` the native one, and
+`rlinker.Link /a64` links the executable, a 64-bit ELF file. Under qemu it runs as
+`qemu-aarch64 -B 0x100000000 bin/aarch64/loksh`, for the reason given for RISC-V 64. The 32-bit
+ARM ports run on many AArch64 machines too; this port needs no 32-bit support in the kernel.
+
 ### MIPS
 
 polpo runs on 32-bit little-endian MIPS (mipsel) Linux, with the same ROP2
@@ -659,7 +682,7 @@ that is not positive, while the x86 compiler computes the floored result.
 * `src/common` - modules shared by console and desktop (Files, Texts0, Oberon0, ...)
 * `src/desktop` - desktop modules shared by all architectures; `src/desktop/<arch>` -
   architecture dependent desktop modules (XCompiler, ACompiler, RCompiler, decoders, browsers, System on RISC-V)
-* `tools/` - `.Tool` texts, including the build recipes `build.Tool`, `arm-cross.Tool`, `arm.Tool`, `rop2-cross.Tool`, `riscv.Tool`, `riscv64.Tool`, `mips.Tool`, `mipsbe.Tool`, `ppc.Tool`, `m68k.Tool` and `armv7.Tool`
+* `tools/` - `.Tool` texts, including the build recipes `build.Tool`, `arm-cross.Tool`, `arm.Tool`, `rop2-cross.Tool`, `riscv.Tool`, `riscv64.Tool`, `aarch64.Tool`, `mips.Tool`, `mipsbe.Tool`, `ppc.Tool`, `m68k.Tool` and `armv7.Tool`
 * `share/` - data files (`Default.Pal`, `OPA.Data`, `System.Text`, ...)
 * `fonts/`, `texts/` - fonts and documentation texts; `Oberon.Text` is the configuration
 

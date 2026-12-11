@@ -9,19 +9,19 @@ the installed packages.
 
 - Linux on x86 (32-bit code; it runs on x86-64 kernels too), git and make.
 - To run or test the other ports on x86: qemu user mode, `qemu-arm` (ARM and ARMv7),
-  `qemu-riscv32`, `qemu-riscv64`, `qemu-mipsel`, `qemu-mips` (big-endian MIPS), `qemu-ppc` and
-  `qemu-m68k` (the 68020 port; the make targets ask qemu for a 68040, which has an FPU). Building
-  them does not need qemu: they are cross compiled.
+  `qemu-aarch64`, `qemu-riscv32`, `qemu-riscv64`, `qemu-mipsel`, `qemu-mips` (big-endian MIPS),
+  `qemu-ppc` and `qemu-m68k` (the 68020 port; the make targets ask qemu for a 68040, which has an
+  FPU). Building them does not need qemu: they are cross compiled.
 
 ## The pieces
 
     bin/<arch>/loksh       the boot image of each port: Kernel, Files, the loader, the shell
     obj/<arch>/            the compiled modules (.Obj code, .Sym interface), loaded on demand
-    tools/build.Tool       the x86 recipe; arm.Tool, armv7.Tool, riscv.Tool, riscv64.Tool, mips.Tool,
-                           mipsbe.Tool, ppc.Tool, m68k.Tool the others
+    tools/build.Tool       the x86 recipe; arm.Tool, armv7.Tool, aarch64.Tool, riscv.Tool, riscv64.Tool,
+                           mips.Tool, mipsbe.Tool, ppc.Tool, m68k.Tool the others
     tools/arm-cross.Tool   the x86-hosted ARM cross compiler and linker
-    tools/rop2-cross.Tool  the x86-hosted ROP2 cross compilers (ARMv7, RISC-V 32 and 64, MIPS in both
-                           byte orders, PowerPC, 68020) and linker
+    tools/rop2-cross.Tool  the x86-hosted ROP2 cross compilers (ARMv7, AArch64, RISC-V 32 and 64, MIPS in
+                           both byte orders, PowerPC, 68020) and linker
 
 A recipe is an Oberon text of commands, one per line: the compilations in the order of the
 imports, then the link. `make` and its targets only feed a recipe to a loksh.
@@ -37,6 +37,7 @@ make arm   > build-arm.log 2>&1              # ARM (the Oberon-1 compiler, older
 make armv7 > build-armv7.log 2>&1            # ARMv7
 make riscv > build-riscv.log 2>&1            # RISC-V (32-bit)
 make riscv64 > build-riscv64.log 2>&1        # RISC-V (64-bit)
+make aarch64 > build-aarch64.log 2>&1        # AArch64 (64-bit ARM)
 make mips  > build-mips.log 2>&1             # MIPS (32-bit, little-endian)
 make mipsbe > build-mipsbe.log 2>&1          # MIPS (32-bit, big-endian)
 make ppc   > build-ppc.log 2>&1              # PowerPC (32-bit)
@@ -50,10 +51,10 @@ grep -a "err " build-*.log                   # nothing: all compiled
 - The x86 build links `bin/x86/loksh2` and leaves `bin/x86/loksh` alone, because loksh is the
   program running the build; the two commands after it put the new one in place (a plain `cp`
   fails while a loksh runs). The other ports link `bin/<arch>/loksh.new` and move it over.
-- Each of `make arm`, `armv7`, `riscv`, `riscv64`, `mips`, `mipsbe`, `ppc`, `m68k` first builds its cross
-  compiler on x86, then the port. Build ARMv7, the two RISC-V ports, the two MIPS ports, PowerPC and the
-  68020 one after another, never at the same time: they all compile the same ROP2 cross compiler into
-  `obj/x86/` first. `make arm` may run beside one of them.
+- Each of `make arm`, `armv7`, `aarch64`, `riscv`, `riscv64`, `mips`, `mipsbe`, `ppc`, `m68k` first builds
+  its cross compiler on x86, then the port. Build ARMv7, AArch64, the two RISC-V ports, the two MIPS ports,
+  PowerPC and the 68020 one after another, never at the same time: they all compile the same ROP2 cross
+  compiler into `obj/x86/` first. `make arm` may run beside one of them.
 - Build x86 first: the cross compilers of the ports run on the x86 system.
 
 ## Rebuilding a port with its own compiler
@@ -63,6 +64,7 @@ make arm-native        # ARM, with the ARM compiler: natively on ARM, on x86 und
 make armv7-native
 make riscv-native
 make riscv64-native
+make aarch64-native
 make mips-native
 make mipsbe-native
 make ppc-native
@@ -109,6 +111,7 @@ first.
   qemu-arm bin/armv7/loksh portia.Upgrade /y
   qemu-riscv32 bin/riscv/loksh portia.Upgrade /y
   qemu-riscv64 -B 0x100000000 bin/riscv64/loksh portia.Upgrade /y
+  qemu-aarch64 -B 0x100000000 bin/aarch64/loksh portia.Upgrade /y
   qemu-mipsel bin/mips/loksh portia.Upgrade /y
   qemu-mips bin/mipsbe/loksh portia.Upgrade /y
   qemu-ppc bin/ppc/loksh portia.Upgrade /y
@@ -118,7 +121,7 @@ first.
 
 - **Running loksh processes** (a desktop, a shell) keep the modules they loaded before the
   build and load new ones afterwards: restart them.
-- **Trying the ports** on x86: `make arm-run` (and `armv7-run`, `riscv-run`, `riscv64-run`, `mips-run`,
+- **Trying the ports** on x86: `make arm-run` (and `armv7-run`, `riscv-run`, `riscv64-run`, `aarch64-run`, `mips-run`,
   `mipsbe-run`, `ppc-run`, `m68k-run`)
   starts that port's desktop under qemu, `make arm-shell` its console.
 
