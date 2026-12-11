@@ -1,8 +1,8 @@
 MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
-(* code generator for PowerPC (32-bit, big-endian) *)
+(* code generator for AArch64 with 32-bit values and addresses *)
 (*
-  polpo: made from the RISC-V back end VOPC (Peter Matthias 2015-2016).
-  Checks branch over a trap: compare, bc +2, twi 31, r0, nr (see POPL.PutTrapUnless).
+  polpo: made from the PowerPC back end POPC, itself made from the RISC-V back end VOPC (Peter Matthias
+  2015-2016). Checks branch over a trap: compare, B.cond +2, UDF #nr (see QOPL.PutTrapUnless).
 *)
 
   IMPORT OPM :=ROPM, OPT := ROPT, OPL := QOPL, S := SYSTEM;
@@ -116,7 +116,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
   PROCEDURE TypTest*(VAR x: OPL.Item; testtyp: OPT.Struct; guard, equal: BOOLEAN);
     VAR xt, tdes: OPL.Item; r: LONGINT;
   BEGIN
-    IF typchk OR ~guard THEN r := 0;
+    IF typchk OR ~guard THEN r := -1;
       IF x.mode IN {OPL.Reg, OPL.Based} THEN r := x.reg; OPL.GetR(OPL.FrozenReg, r) END ;
       xt := x; xt.typ := OPT.linttyp;
       IF guard & equal THEN
@@ -145,14 +145,14 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
         ELSE x := tdes
         END
       END ;
-      IF r # 0 THEN OPL.ThawR(OPL.FrozenReg, r); OPL.GetR(OPL.TempReg, r) END
+      IF r # -1 THEN OPL.ThawR(OPL.FrozenReg, r); OPL.GetR(OPL.TempReg, r) END
     END
   END TypTest;
 
   PROCEDURE LoadMTA*(VAR ap: OPL.Item; super, deref: BOOLEAN; VAR proc: OPL.Item);  (* ap unchanged *)
     VAR tag: OPL.Item; typ: OPT.Struct; r: LONGINT;
   BEGIN
-    tag := ap; r := 0;
+    tag := ap; r := -1;
     IF tag.mode IN {OPL.Reg, OPL.Based} THEN r := tag.reg; OPL.GetR(OPL.FrozenReg, r) END ;
     IF super THEN
       typ := tag.typ^.BaseTyp;
@@ -167,7 +167,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
       tag.obj := tag.typ^.strobj; OPL.LoadAddr(tag, -1)
     END ;
     tag.typ := OPT.linttyp; OPL.Load(tag, -1);
-    IF r # 0 THEN OPL.ThawR(OPL.FrozenReg, r); OPL.GetR(OPL.TempReg, r) END ;
+    IF r # -1 THEN OPL.ThawR(OPL.FrozenReg, r); OPL.GetR(OPL.TempReg, r) END ;
     proc.reg := tag.reg; OPL.GetR(OPL.FrozenReg, tag.reg)  (* thaw in Call *)
   END LoadMTA;
 
@@ -176,7 +176,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
     IF ranchk THEN
       IF g = OPL.Char THEN OPL.PutCmpI(TRUE, x.reg, 255); OPL.PutTrapUnless(OPL.BLEU, RangeTrap)
       ELSE
-        IF g = OPL.Int THEN OPL.PutX(OPL.EXTSH, x.reg, T0, 0) ELSE (* SInt *) OPL.PutX(OPL.EXTSB, x.reg, T0, 0) END;
+        OPL.PutExt(g = OPL.Int, T0, x.reg);
         OPL.PutCmp(FALSE, T0, x.reg); OPL.PutTrapUnless(OPL.BEQ, RangeTrap)
       END
     END
@@ -185,8 +185,9 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
   PROCEDURE ToReal(VAR x: OPL.Item; rt: LONGINT; f, g: SHORTINT);
   BEGIN
     IF f IN OPL.realSet THEN OPL.Load(x, -1);
-      IF (f = OPL.LReal) & (g = OPL.Real) THEN x.reg := OPL.PutFPA(OPL.FRSP, rt, x, x) END
-      (* REAL to LONGREAL: the register holds the double already *)
+      IF (f = OPL.LReal) & (g = OPL.Real) THEN x.reg := OPL.PutFPA(OPL.FCVTSD, rt, x, x)
+      ELSIF (f = OPL.Real) & (g = OPL.LReal) THEN x.reg := OPL.PutFPA(OPL.FCVTDS, rt, x, x)
+      END
     ELSE OPL.IntToReal(x, rt, g = OPL.Real)
     END;
     IF g = OPL.LReal THEN x.typ:= OPT.lrltyp ELSE x.typ:= OPT.realtyp END;
@@ -241,7 +242,8 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
     IF f IN {OPL.Byte..OPL.LInt, OPL.Set, OPL.NilTyp, OPL.Pointer, OPL.ProcTyp} THEN
       SetCond(x, y, cmpOP[rel])
     ELSIF f IN OPL.realSet THEN
-      SetCond(x, y, cmpOP[rel])  (* floating point registers: fcmpu *)
+      SetCond(x, y, cmpOP[rel]);  (* floating point registers: FCMP of the size in descmode *)
+      IF f = OPL.LReal THEN x.descmode := 1 ELSE x.descmode := 0 END
     ELSE (* strings *)
       xadr.mode := OPL.Reg; xadr.reg := T1; yadr.mode := OPL.Reg; yadr.reg := T2;
       at := -1; OPL.GetR(OPL.FrozenReg, at);
@@ -329,8 +331,8 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
     IF f = OPL.Set THEN x.reg := OPL.PutSPC(OPL.NOR, rt, x, x)
     ELSIF f IN OPL.intSet THEN
       OPL.Load(x, -1); r := x.reg; OPL.ReleaseR(r); OPL.GetR(OPL.TempReg, rt);
-      OPL.PutX(OPL.NEG, rt, r, 0); x.reg := rt
-    ELSE x.reg := OPL.PutFPA(OPL.FNEG, rt, x, x)  (* f IN realSet *)
+      OPL.PutNeg(rt, r); x.reg := rt
+    ELSE x.reg := OPL.PutFPA(OPL.FNEG + OPL.Dbl*(f DIV OPL.LReal), rt, x, x)  (* f IN realSet *)
     END
   END Neg;
 
@@ -344,7 +346,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
       OPL.PutR(OPL.SUB, rt, rt, T0);
       x.reg := rt
     ELSE  (* f IN realSet *)
-      x.reg := OPL.PutFPA(OPL.FABS, rt, x, x)
+      x.reg := OPL.PutFPA(OPL.FABS + OPL.Dbl*(f DIV OPL.LReal), rt, x, x)
     END
   END AbsVal;
 
@@ -353,7 +355,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
   BEGIN  (* only "a".."z" change *)
     OPL.Load(x, -1); rx := x.reg; OPL.ReleaseR(rx); OPL.GetR(OPL.TempReg, rt);
     OPL.PutI(OPL.ADDI, T0, rx, -ORD("a")); OPL.PutCmpI(TRUE, T0, 25);
-    IF rt # rx THEN OPL.PutX(OPL.ORR, rx, rt, rx) END;
+    IF rt # rx THEN OPL.PutMov(rt, rx) END;
     OPL.PutBC(OPL.BGTU, 2);
     OPL.PutI(OPL.ADDI, rt, rx, -32);
     x.reg := rt
@@ -365,14 +367,14 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
 
   PROCEDURE Add*(VAR x, y: OPL.Item; rt: LONGINT; floating: BOOLEAN);
   BEGIN
-    IF floating THEN x.reg := OPL.PutFPA(OPL.FADD + 10000000H*(y.typ^.form DIV OPL.LReal), rt, x, y)
+    IF floating THEN x.reg := OPL.PutFPA(OPL.FADD + OPL.Dbl*(y.typ^.form DIV OPL.LReal), rt, x, y)
     ELSE OPL.Add(x, y, rt, FALSE)
     END
   END Add;
 
   PROCEDURE Sub*(VAR x, y: OPL.Item; rt: LONGINT; floating: BOOLEAN);
   BEGIN
-    IF floating THEN x.reg := OPL.PutFPA(OPL.FSUB + 10000000H*(y.typ^.form DIV OPL.LReal), rt, x, y)
+    IF floating THEN x.reg := OPL.PutFPA(OPL.FSUB + OPL.Dbl*(y.typ^.form DIV OPL.LReal), rt, x, y)
     ELSE OPL.Add(x, y, rt, TRUE)
     END
   END Sub;
@@ -385,14 +387,14 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
 
   PROCEDURE Mul*(VAR x, y: OPL.Item; rt: LONGINT; floating: BOOLEAN);
   BEGIN
-    IF floating THEN x.reg := OPL.PutFPA(OPL.FMUL + 10000000H*(y.typ^.form DIV OPL.LReal), rt, x, y)
+    IF floating THEN x.reg := OPL.PutFPA(OPL.FMUL + OPL.Dbl*(y.typ^.form DIV OPL.LReal), rt, x, y)
     ELSE OPL.Mul(x, y, rt)
     END
   END Mul;
 
   PROCEDURE Div*(VAR x, y: OPL.Item; rt: LONGINT; floating: BOOLEAN);
   BEGIN
-    IF floating THEN x.reg := OPL.PutFPA(OPL.FDIV + 10000000H*(y.typ^.form DIV OPL.LReal), rt, x, y)
+    IF floating THEN x.reg := OPL.PutFPA(OPL.FDIV + OPL.Dbl*(y.typ^.form DIV OPL.LReal), rt, x, y)
     ELSE OPL.Div(x, y, rt, FALSE)
     END
   END Div;
@@ -457,28 +459,30 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
   PROCEDURE And*(VAR x, y: OPL.Item);
   BEGIN
     IF y.mode # OPL.Cond THEN
-      x.reg2 := 0; x.Tjmp := 0; (* x.Fjmp remains unchanged *)
-      IF y.mode = OPL.Con THEN x.reg := 0;
+      x.reg2 := OPL.ZR; x.Tjmp := 0; (* x.Fjmp remains unchanged *)
+      IF y.mode = OPL.Con THEN x.reg := OPL.ZR;
         IF y.offset = true THEN x.offset := OPL.BEQ (* always *) ELSE x.offset := OPL.BNE (* never *) END
       ELSE OPL.Load(y, -1); x.reg := y.reg; x.offset := OPL.BNE
       END
     ELSE
       IF y.Fjmp # 0 THEN x.Fjmp := OPL.MergedLinks(x.Fjmp, y.Fjmp) END ;
-      x.offset := y.offset; x.reg := y.reg; x.reg2 := y.reg2; x.Tjmp := y.Tjmp
+      x.offset := y.offset; x.reg := y.reg; x.reg2 := y.reg2; x.Tjmp := y.Tjmp;
+      x.descmode := y.descmode  (* polpo: the size of a floating point compare *)
     END
   END And;
 
   PROCEDURE Or*(VAR x, y: OPL.Item);
   BEGIN
     IF y.mode # OPL.Cond THEN
-      x.reg2 := 0; x.Fjmp := 0; (* x.Tjmp remains unchanged *)
-      IF y.mode = OPL.Con THEN x.reg := 0;
+      x.reg2 := OPL.ZR; x.Fjmp := 0; (* x.Tjmp remains unchanged *)
+      IF y.mode = OPL.Con THEN x.reg := OPL.ZR;
         IF y.offset = true THEN x.offset := OPL.BEQ (* always *) ELSE x.offset := OPL.BNE (* never *) END
       ELSE OPL.Load(y, -1); x.reg := y.reg; x.offset := OPL.BNE
       END
     ELSE
       IF y.Tjmp # 0 THEN x.Tjmp := OPL.MergedLinks(x.Tjmp, y.Tjmp) END ;
-      x.offset := y.offset; x.reg := y.reg; x.reg2 := y.reg2; x.Fjmp := y.Fjmp
+      x.offset := y.offset; x.reg := y.reg; x.reg2 := y.reg2; x.Fjmp := y.Fjmp;
+      x.descmode := y.descmode  (* polpo: the size of a floating point compare *)
     END
   END Or;
 
@@ -513,8 +517,8 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
       OPL.PutCmpI(FALSE, y.reg, 0);
       OPL.PutBC(OPL.BLT, 3);
       OPL.PutR(OPL.SLW, rt, x.reg, y.reg);
-      OPL.Put(OPL.B + 3*4);
-      OPL.PutX(OPL.NEG, T0, y.reg, 0);
+      OPL.PutB(3);
+      OPL.PutNeg(T0, y.reg);
       OPL.PutR(srv, rt, x.reg, T0);
       x.reg:=rt;
     END
@@ -526,9 +530,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
 
   PROCEDURE Mem*(VAR x: OPL.Item; offset: LONGINT);  (* x := Mem[x+offset] *)
   BEGIN
-    IF x.mode = OPL.Con THEN x.mode := OPL.Based; x.reg := 0; INC(x.offset, offset)
-    ELSE OPL.Load(x, -1); x.mode := OPL.Based; x.offset := offset
-    END
+    OPL.Load(x, -1); x.mode := OPL.Based; x.offset := offset  (* a constant address in a register: 31 is SP *)
   END Mem;
 
   PROCEDURE SYSval*(VAR x: OPL.Item; rt: LONGINT; f, g: SHORTINT);  (* implementation of SYSTEM.VAL *)
@@ -553,14 +555,14 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
       size := x.typ^.size; r.mode := OPL.Reg; s.mode := OPL.Reg;
       ASSERT( size<=4);
       bits:=size*8; mask:=bits-1; shift:=OPL.RegSize-bits;
-      IF shift = 0 THEN  (* rotlw *)
+      IF shift = 0 THEN  (* rotate right by 32 - c *)
         IF y.mode = OPL.Con THEN c := y.offset MOD 32;
           IF c # 0 THEN
             OPL.Load(x, -1); rx := x.reg; OPL.ReleaseR(rx); OPL.GetR(OPL.TempReg, rt);
-            OPL.Put(OPL.RLWINM + ASH(rx, 21) + ASH(rt, 16) + ASH(c, 11) + ASH(31, 1)); x.reg := rt
+            OPL.PutI(OPL.ROTRI, rt, rx, 32 - c); x.reg := rt
           END
         ELSE OPL.Load(y, -1); OPL.Load(x, -1); OPL.ReleaseR(x.reg); OPL.ReleaseR(y.reg); OPL.GetR(OPL.TempReg, rt);
-          OPL.Put(OPL.RLWNM + ASH(x.reg, 21) + ASH(rt, 16) + ASH(y.reg, 11) + ASH(31, 1)); x.reg := rt
+          OPL.PutNeg(T0, y.reg); OPL.PutR(OPL.ROTRW, rt, x.reg, T0); x.reg := rt
         END
       ELSIF y.mode = OPL.Con THEN c := y.offset MOD bits;
         IF c # 0 THEN
@@ -574,7 +576,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
         r.reg := OPL.PutIMM(OPL.SLLI, T0, x, shift);
         y.reg := OPL.PutIMM(OPL.ANDI, T1, y, mask);
         s.reg := OPL.PutSPC(OPL.SLW, T2, r, y);
-        OPL.PutX(OPL.NEG, T1, y.reg, 0);
+        OPL.PutNeg(T1, y.reg);
         y.reg := OPL.PutIMM(OPL.ANDI, T1, y, mask);
         r.reg := OPL.PutSPC(OPL.SRW, rt, r, y);
         x.reg := OPL.PutSPC(OPL.ORR, rt, r, s);
@@ -640,8 +642,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
     OPL.PutI(OPL.ADDI, T1, T1, 1);
     OPL.PutCmpI(FALSE, T0, 0);
     OPL.PutBC(OPL.BNE, -7);  (* loop *)
-    (* end: *) OPL.PutD(OPL.ADDI, T0, 0, 0);
-    OPL.PutD(OPL.STB, T0, T1, 0);
+    (* end: *) OPL.PutD(OPL.STB, OPL.ZR, T1, 0);
     OPL.ReleaseR(until)
   END Copy;
 
@@ -858,7 +859,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
   PROCEDURE VarParRecord(VAR arg, ap: OPL.Item; rt: LONGINT; deref: BOOLEAN);
     VAR aptag, argtag: OPL.Item; aptyp: OPT.Struct; apr, tagrt: LONGINT;
   BEGIN
-    arg.typ := OPT.linttyp; aptyp := ap.typ; ap.typ := OPT.linttyp; argtag := arg; aptag := ap; apr := 0;
+    arg.typ := OPT.linttyp; aptyp := ap.typ; ap.typ := OPT.linttyp; argtag := arg; aptag := ap; apr := -1;
     IF aptag.mode = OPL.Based THEN apr := aptag.reg; OPL.GetR(OPL.FrozenReg, apr) END ;
     IF argtag.mode = OPL.Reg THEN INC(argtag.reg) ELSE INC(argtag.offset, 4) END ;
     IF ap.mode = OPL.VarPar THEN aptag.mode := OPL.Var;
@@ -869,7 +870,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
       OPL.LoadAddr(aptag, tagrt)
     END ;
     OPL.LoadAddr(ap, rt); OPL.Move(argtag, aptag, OPL.LInt);  (* arg := ap done in param *)
-    IF apr # 0 THEN OPL.ThawR(OPL.FrozenReg, apr); OPL.GetR(OPL.TempReg, apr) END
+    IF apr # -1 THEN OPL.ThawR(OPL.FrozenReg, apr); OPL.GetR(OPL.TempReg, apr) END
   END VarParRecord;
 
   PROCEDURE VarParOther(fp: OPT.Object; VAR arg, ap: OPL.Item; rt: LONGINT);
@@ -923,19 +924,19 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
       IF link # 1 THEN (* compiled *) OPL.SetLink(link);
       ELSE (* forward *) link:=OPL.Link(proc);
       END;
-      OPL.Put(OPL.BL + (link*4) MOD 4000000H)
+      OPL.PutBL(link)
     ELSIF x.mode = OPL.XProc THEN
       OPL.CallExt(proc)  (* fixed by the loader *)
     ELSIF x.mode = OPL.TProc THEN OPL.ThawR(OPL.FrozenReg, x.reg);
       mth.mode := OPL.Based; mth.reg := x.reg; mth.offset := Mth0Offset - 4 * x.offset; mth.typ := OPT.linttyp;
-      OPL.Load(mth, -1); OPL.ReleaseR(mth.reg); OPL.Put(OPL.MTCTR + ASH(mth.reg, 21)); OPL.Put(OPL.BCTRL)
+      OPL.Load(mth, -1); OPL.ReleaseR(mth.reg); OPL.PutBLR(mth.reg)
     ELSIF x.mode = OPL.CProc THEN i := 1; n := ORD(proc^.conval^.ext^[0]);
       WHILE i <= n DO instr := 0; j := 0;
         WHILE (j < 4) & (i <= n) DO instr := instr * 100H + ORD(proc^.conval^.ext^[i]); INC(i); INC(j) END ;
         OPL.Put(instr)
       END
     ELSE  (* proc var *)
-      OPL.Load(x, -1); OPL.ReleaseR(x.reg); OPL.Put(OPL.MTCTR + ASH(x.reg, 21)); OPL.Put(OPL.BCTRL);
+      OPL.Load(x, -1); OPL.ReleaseR(x.reg); OPL.PutBLR(x.reg);
       x.typ := x.typ.BaseTyp
     END
     (*function result is marked when restoring registers, x.typ must be valid*)
@@ -946,8 +947,8 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
   BEGIN
     a0.mode := OPL.VarPar; a0.mnolev := OPL.level; a0.offset := adr; a0.descmode := OPL.Var; a0.Tjmp := adr;
     desc.mode := OPL.Var; desc.mnolev := OPL.level; desc.offset := adr;
-    OPL.Size(a0, size, -1, typ); sr := OPL.PutIMM(OPL.ADDI, -1, size, 7);
-    OPL.Put(OPL.RLWINM + ASH(sr, 21) + ASH(sr, 16) + ASH(28, 1));  (* clear the low 3 bits *)
+    OPL.Size(a0, size, -1, typ); sr := OPL.PutIMM(OPL.ADDI, -1, size, 15);
+    OPL.PutI(OPL.ANDI, sr, sr, -16);  (* a multiple of 16: the stack pointer stays aligned *)
     OPL.PutR(OPL.SUB, SP, SP, sr);
     a0.typ := typ; stk.mode := OPL.Reg; stk.reg := SP; stk.typ := OPT.linttyp;
     size.mode := OPL.Reg; size.reg := sr; OPL.LoadAddr(a0, T2); SYSmove8(stk, a0, size);  (* move block of size aligned to 8-byte *)
@@ -975,10 +976,9 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
         xadr.mode := OPL.Reg; xadr.reg := T1; yadr.mode := OPL.Reg; yadr.reg := T2;
         OPL.LoadAddr(x, T1); OPL.Move(xadr, x, OPL.LInt);
         OPL.LoadAddr(y, T2); OPL.Move(yadr, y, OPL.LInt);
-        OPL.PutD(OPL.ADDI, T0, 0, 0);
         (* loop: *) OPL.PutI(OPL.ADDI, T1, T1, 8);
-        OPL.PutD(OPL.STW, T0, T1, -8);
-        OPL.PutD(OPL.STW, T0, T1, -4);
+        OPL.PutD(OPL.STW, OPL.ZR, T1, -8);
+        OPL.PutD(OPL.STW, OPL.ZR, T1, -4);
         OPL.PutCmp(TRUE, T1, T2);
         OPL.PutBC(OPL.BNE, -4);  (* loop *)
         nofptrs := 0;  (* find pointer registers *)
@@ -1105,13 +1105,13 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
   PROCEDURE FJ*(VAR loc: OPL.Label);  (* unconditional forward jump *)
   BEGIN
     IF loc = 0 THEN (* end of chain *) loc := OPL.pc END ;
-    OPL.Put(OPL.B + ((loc - OPL.pc - 1)*4) MOD 4000000H); loc := OPL.pc -1;
+    OPL.PutB(loc - OPL.pc - 1); loc := OPL.pc -1;
   END FJ;
 
   PROCEDURE SetBNZ(VAR x: OPL.Item);
   BEGIN
     OPL.Load(x, -1);
-    x.mode := OPL.Cond; x.reg2 := 0; x.offset := OPL.BNE; x.Tjmp := 0; x.Fjmp := 0
+    x.mode := OPL.Cond; x.reg2 := OPL.ZR; x.offset := OPL.BNE; x.Tjmp := 0; x.Fjmp := 0
   END SetBNZ;
 
   PROCEDURE FJf*(VAR x: OPL.Item; VAR loc: OPL.Label);  (* conditional forward jump on false *)
@@ -1124,7 +1124,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
   PROCEDURE BJ*(loc: OPL.Label);  (* unconditional backward jump *)
   BEGIN
     IF loc = 0 THEN (* end of chain *) loc := OPL.pc END;
-    OPL.Put(OPL.B + ((loc - OPL.pc - 1)*4) MOD 4000000H)
+    OPL.PutB(loc - OPL.pc - 1)
   END BJ;
 
   PROCEDURE BJf*(VAR x: OPL.Item; loc: OPL.Label);  (* conditional backward jump on false *)
@@ -1145,7 +1145,7 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
     VAR i, j: OPL.Label;
   BEGIN
     i := OPL.pc; OPL.pc := SHORT(tab + 1*from); j := tab + 1*to;
-    WHILE OPL.pc <= j DO OPL.Put(OPL.B + ((i - OPL.pc)*4) MOD 4000000H) END ;
+    WHILE OPL.pc <= j DO OPL.PutB(i - OPL.pc) END ;
     OPL.pc := SHORT(i)
   END CaseJump;
 
@@ -1156,22 +1156,17 @@ MODULE QOPC;  (* RC 14.3.90 / 11.2.94 *)  (* object model 29.4.93 *)
     IF n < 10000H THEN OPL.PutCmpI(TRUE, x.reg, n)
     ELSE y.mode := OPL.Con; y.offset := n; OPL.Load(y, -1); OPL.ReleaseR(y.reg); OPL.PutCmp(TRUE, x.reg, y.reg)
     END;
-    OPL.PutBC(OPL.BGEU, 10 + n);  (* else *)
-    OPL.Put(OPL.MFLR + ASH(T2, 21));  (* keep the return address of a leaf procedure *)
-    OPL.Put(OPL.BCL4);
-    OPL.Put(OPL.MFLR + ASH(T1, 21));  (* T1: this instruction *)
-    OPL.Put(OPL.MTLR + ASH(T2, 21));
+    OPL.PutBC(OPL.BGEU, 5 + n);  (* else, after ADR, LSL, ADD, BR and the table *)
+    OPL.PutAdr(T1, 4);  (* the table *)
     OPL.PutI(OPL.SLLI, T0, x.reg, 2);
     OPL.PutR(OPL.ADD, T0, T0, T1);
-    OPL.PutI(OPL.ADDI, T0, T0, 7*4);
-    OPL.Put(OPL.MTCTR + ASH(T0, 21));
-    OPL.Put(OPL.BCTR);
+    OPL.PutBR(T0);
     tab := OPL.pc; INC(OPL.pc, SHORT(n));
     CaseJump(tab, 0, high - low)
   END Case;
 
 BEGIN
-  Zero.mode := OPL.Reg; Zero.reg := 0;
+  Zero.mode := OPL.Reg; Zero.reg := OPL.ZR;
 
   cmpOP[eql] := OPL.BEQ;
   cmpOP[neq] := OPL.BNE;

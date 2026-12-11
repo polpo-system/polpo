@@ -13,7 +13,7 @@ MODULE QOPV;  (* RC 14.3.90 / 17.6.93 *)  (* object model 4.12.93 *)
   2016-03-29  allocating 1st and 2nd FP parameters always in FP reg
   2016-11-19  MOPV and VOPV and AOPV are exactly same
 
-  polpo: the PowerPC tree walker, VOPV with POPL and POPC.
+  polpo: the AArch64 tree walker, VOPV with QOPL and QOPC.
 *)
 
   IMPORT OPM := ROPM, OPB:=ROPB, OPT := ROPT, OPL := QOPL, OPC := QOPC, SYSTEM;

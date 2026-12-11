@@ -1,26 +1,29 @@
 MODULE QOPL;  (* RC 14.3.90 / 8.9.93 *)  (* object model 9.2.94 *)
-(* low level code generator for PowerPC (32-bit, big-endian) *)
+(* low level code generator for AArch64 with 32-bit values and addresses *)
 (*
-  polpo: made from the RISC-V back end VOPL (Peter Matthias 2015-2017).
+  polpo: made from the PowerPC back end POPL, itself made from the RISC-V back end VOPL
+  (Peter Matthias 2015-2017).
 
-  Registers: r1 stack pointer, r31 frame pointer, r3..r6 arguments (r3 also the result), f1..f3
-  floating point arguments (f1 the result); r10, r11, r12 and f0 temporaries of the code
-  patterns, r12 also of the loader; r0 holds the return address (from LR) in procedures that
-  call others, and is no general register; r2 is not used.
+  Values have 32 bits: the W forms of the instructions write the low half of a register and clear
+  the high half, so that a register holding an address below 4 GB is that address as a 64-bit one.
+  The memory of polpo lies below 2 GB.
 
-  In the code a register number 0 is register r0, except in the conditions (Cond items),
-  where 0 stands for the constant zero, as on MIPS and RISC-V.
+  Registers: x31 is the stack pointer SP as a base and in ADD and SUB with an immediate, the zero
+  register ZR elsewhere; x29 frame pointer, x30 return address (saved by procedures that call
+  others), x0..x3 arguments (x0 also the result), d0..d2 floating point arguments (d0 the result; a
+  REAL is the S half); x14 (TI: immediates and offsets), x15 (T2, also of the loader), x16, x17
+  (T0, T1) and d31 temporaries of the code patterns; x18 is not used.
 
-  Conditions are compared when they are used: a compare into CR0 (cmpw, cmplw, cmpwi, cmplwi,
-  fcmpu), then the conditional branch or the value.
+  Conditions are compared when they are used (CMP, CMN, FCMP), then B.cond or CSET. In a Cond item
+  register 31 stands for the constant zero.
 
   Links: a chain of instructions that wait for an address keeps in each the distance to the
-  previous one, minus 1 (-1 ends the chain): in the 14-bit displacement of a conditional branch,
-  the 24-bit one of b and bl, and the 16-bit D field of a load, a store or an addi. A global
-  variable, a constant or the address of a procedure is reached by two words: the instruction
-  with the link in its D field, and the offset; the loader (Linux0.Fixup) makes them
-  lis r12, ha(adr); op rt, lo(adr)(r12). A call into another module is bl with the link,
-  then three words: lis r12, ha(adr); addi r12, r12, lo(adr); mtctr r12; bctrl.
+  previous one, minus 1 (-1 ends the chain): in the 19-bit field of B.cond, the 26-bit one of B
+  and BL, and the 16-bit immediate of MOVZ. A global variable, a constant or the address of a
+  procedure is reached by three words: MOVZ w15 with the link, the offset, and the instruction
+  that uses x15; the loader (Linux0.Fixup) makes the first two MOVZ w15, lo(adr); MOVK w15,
+  hi(adr), LSL 16. A call into another module is BL with the link, then three words; the loader
+  makes them MOVZ w15, lo(adr); MOVK w15, hi(adr), LSL 16; BLR x15; NOP.
 *)
 
   IMPORT OPM:=ROPM, OPS:=ROPS, OPT:=ROPT, S := SYSTEM;
@@ -49,16 +52,18 @@ MODULE QOPL;  (* RC 14.3.90 / 8.9.93 *)  (* object model 9.2.94 *)
     Based* = 14; Cond* = 15; Reg* = 16;
 
     (* register usage *)
-    T0*= 10; T1*= 11; T2*=12;  (* temporary registers; T0 is never a base *)
-    FT0* = 32;  (* f0, temporary *)
-    ARI*=3; RRI*=3; ARF*=1+32; RRF*=1+32; (* argument reg, Return reg *)
-    SP* = 1; FP* = 31; RA* = 0; VirtualFP* = OPM.MaxRegNr + 1;
-    ReservedIRegs={0, SP, 2, ARI..ARI+3, T0, T1, T2, FP};
+    T0*= 16; T1*= 17; T2*=15; TI=14;  (* temporary registers; T0 is never a base *)
+    FT0* = 63;  (* d31, temporary *)
+    ARI*=0; RRI*=0; ARF*=32; RRF*=32; (* argument reg, Return reg *)
+    SP* = 31; ZR* = 31; FP* = 29; RA* = 30; VirtualFP* = OPM.MaxRegNr + 1;
+    ReservedIRegs={ARI..ARI+3, TI, T2, T0, T1, 18, FP, RA, SP};
 
-    CallerSavedR = {3..9, 13..18};
-    CalleeSavedR = {19..30};
-    CallerSavedF = {1..13};
-    CalleeSavedF = {14..31};
+    CallerSavedR = {0..13};
+    CalleeSavedR = {19..28};
+    CallerSavedF = {0..7, 16..30};
+    CalleeSavedF = {8..15};
+
+    Dbl* = 400000H;  (* the type bit of the floating point instructions: double precision *)
 
   TYPE
     RegSet* = RECORD
@@ -83,7 +88,7 @@ MODULE QOPL;  (* RC 14.3.90 / 8.9.93 *)  (* object model 9.2.94 *)
 10 IProc |
 13 TProc | tag         mthno   0/1         (0 = normal / 1 = super call)
 14 Based | r           offset              (r may be VirtualFP)
-15 Cond  | rs    rt    cond    Tjmp  Fjmp  (rs, rt >= 32: floating point registers)
+15 Cond  | rs    rt    cond    Tjmp  Fjmp  (rs, rt >= 32: floating point registers; descmode 1: double)
 16 Reg   | r                               ( if r < 32 then general register r else FPA register r - 32 )
                                            (r cannot be VirtualFP)
 
@@ -132,30 +137,35 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     (* conditions of Cond items and PutBC: EQ, NE, LT, GE, GT, LE, + 8 unsigned; ODD = negated *)
     BEQ*=0; BNE*=1; BLT*=2; BGE*=3; BGT*=4; BLE*=5; BLTU*=10; BGEU*=11; BGTU*=12; BLEU*=13;
 
-    (* PowerPC instructions *)
-    ADDI*=38000000H; ADDIS*=3C000000H; MULLI*=1C000000H;
-    ORI*=60000000H; ORIS*=64000000H; XORI*=68000000H; XORIS*=6C000000H; ANDI*=70000000H;  (* andi. *)
-    CMPWI*=2C000000H; CMPLWI*=28000000H; TWI*=0C000000H;
-    LWZ*=80000000H; LBZ*=88000000H; LHZ*=0A0000000H; LHA*=0A8000000H;
-    STW*=90000000H; STB*=98000000H; STH*=0B0000000H;
-    LFS*=0C0000000H; LFD*=0C8000000H; STFS*=0D0000000H; STFD*=0D8000000H;
-    B*=48000000H; BL*=48000001H; BC*=40000000H; BCL4*=429F0005H;  (* bcl 20,31,.+4 *)
-    BLR*=4E800020H; BCTR*=4E800420H; BCTRL*=4E800421H;
-    MFLR*=7C0802A6H; MTLR*=7C0803A6H; MTCTR*=7C0903A6H; MFCR*=7C000026H;
-    SC*=44000002H;
-    ADD*=7C000214H; SUBF*=7C000050H; NEG*=7C0000D0H; MULLW*=7C0001D6H; DIVW*=7C0003D6H; DIVWU*=7C000396H;
-    AND*=7C000038H; ANDC*=7C000078H; ORR*=7C000378H; XOR*=7C000278H; NOR*=7C0000F8H;
-    SLW*=7C000030H; SRW*=7C000430H; SRAW*=7C000630H; SRAWI*=7C000670H;
-    EXTSB*=7C000774H; EXTSH*=7C000734H;
-    CMPW*=7C000000H; CMPLW*=7C000040H;
-    RLWINM*=54000000H; RLWNM*=5C000000H;
-    NOP* = 60000000H; (* ori 0, 0, 0 *)
-    (* single precision; + 10000000H double *)
-    FADD*=0EC00002AH; FSUB*=0EC000028H; FMUL*=0EC000032H; FDIV*=0EC000024H;
-    FCMPU*=0FC000000H; FNEG*=0FC000050H; FABS*=0FC000210H; FMR*=0FC000090H; FRSP*=0FC000018H;
-    FCTIW*=0FC00001CH; MTFSFI*=0FC00010CH;
-    (* pseudo instructions of PutI and PutR *)
-    SUB*=1; SLLI*=2; SRLI*=3; SRAI*=4;
+    (* the operations of PutR (d := a op b) and PutI (d := a op imm), named as on the PowerPC *)
+    ADD*=1; SUB*=2; AND*=3; ANDC*=4; ORR*=5; XOR*=6; NOR*=7; SLW*=8; SRW*=9; SRAW*=10;
+    MULLW*=11; DIVW*=12; DIVWU*=13; ROTRW*=14;
+    ADDI*=21; SLLI*=22; SRLI*=23; SRAI*=24; ANDI*=25; ORI*=26; XORI*=27; MULLI*=28; ROTRI*=29;
+
+    (* loads and stores of PutD (rt, d(ra)): the AArch64 instructions with an unsigned scaled offset *)
+    LBZ*=39400000H; LBSX*=39C00000H; LHZ*=79400000H; LHA*=79C00000H; LWZ*=0B9400000H;
+    STB*=39000000H; STH*=79000000H; STW*=0B9000000H;
+    LFS*=0BD400000H; LFD*=0FD400000H; STFS*=0BD000000H; STFD*=0FD000000H;
+
+    (* AArch64 instructions, the 32-bit forms *)
+    ADDWI=11000000H; SUBWI=51000000H; ADDXI=91000000H; SUBXI=0D1000000H;
+    CMPWI=7100001FH; CMNWI=3100001FH;
+    MOVZW=52800000H; MOVNW=12800000H; MOVKW=72800000H;
+    SBFMW=13000000H; UBFMW=53000000H;
+    ANDWI=12000000H; ORRWI=32000000H; EORWI=52000000H;
+    ADDW=0B000000H; SUBW=4B000000H; CMPW=6B00001FH;
+    ANDW=0A000000H; BICW=0A200000H; ORRW=2A000000H; ORNW=2A200000H; EORW=4A000000H;
+    SDIVW=1AC00C00H; UDIVW=1AC00800H; LSLVW=1AC02000H; LSRVW=1AC02400H; ASRVW=1AC02800H; RORVW=1AC02C00H;
+    MADDW=1B000000H; MSUBW=1B008000H; CSINCW=1A800400H;
+    ADDXUXTW=8B204000H; SUBXUXTW=0CB204000H;  (* Xd|SP := Xn|SP +- Wm, zero extended *)
+    B*=14000000H; BL*=94000000H; BCOND=54000000H; BR=0D61F0000H; BLR*=0D63F0000H; RET=0D65F03C0H;
+    ADR*=10000000H;
+    NOP* = 0D503201FH;
+    (* floating point, single precision; + Dbl double *)
+    FADD*=1E202800H; FSUB*=1E203800H; FMUL*=1E200800H; FDIV*=1E201800H;
+    FNEG*=1E214000H; FABS*=1E20C000H; FMOV*=1E204000H; FCMP=1E202000H;
+    FCVTDS*=1E22C000H; FCVTSD*=1E624000H;  (* single to double, double to single *)
+    SCVTF=1E220000H; FCVTMS=1E300000H; FMOVWS=1E260000H; FMOVSW=1E270000H;
 
     (* restrictions *)
     CodeLength =  32000; (* words *)
@@ -181,7 +191,8 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     code:  ARRAY CodeLength OF LONGINT;
     constant: ARRAY ConstLength OF CHAR;
     adjustLink: ARRAY 1024 OF INTEGER;
-    localAccess: ARRAY 4096 OF INTEGER;
+    localAccess: ARRAY 4096 OF INTEGER;  (* instructions with an offset to SP the frame size is added to *)
+    localOffset: ARRAY 4096 OF LONGINT;  (* their offsets to the virtual frame pointer *)
     shiftTab: ARRAY 512 OF INTEGER;  (* one for each procedure *)
     nofdesc: INTEGER;
     hostBig: BOOLEAN;  (* the compiler runs on a big-endian machine *)
@@ -190,115 +201,267 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
   BEGIN code[pc] := instr; INC(pc)
   END Put;
 
-  PROCEDURE Opcode(c: LONGINT): LONGINT;  (* the primary opcode *)
-  BEGIN RETURN c DIV 4000000H MOD 64
-  END Opcode;
+  (* the bits from lo to lo + n - 1 of c *)
+  PROCEDURE Bits(c, lo, n: LONGINT): LONGINT;
+  BEGIN RETURN S.LSH(c, -lo) MOD ASH(1, n)
+  END Bits;
 
-  PROCEDURE GetD(c: LONGINT): LONGINT;  (* the 16-bit D field, sign extended *)
-    VAR d: LONGINT;
-  BEGIN d := c MOD IMM16;
-    IF d >= 8000H THEN DEC(d, IMM16) END;
-    RETURN d
+  (* c with the n bits from lo replaced by v *)
+  PROCEDURE SetBits(c, lo, n, v: LONGINT): LONGINT;
+  BEGIN RETURN c - ASH(Bits(c, lo, n), lo) + ASH(v MOD ASH(1, n), lo)
+  END SetBits;
+
+  PROCEDURE Signed(v, n: LONGINT): LONGINT;  (* the n-bit field v, sign extended *)
+  BEGIN
+    IF v >= ASH(1, n - 1) THEN DEC(v, ASH(1, n)) END;
+    RETURN v
+  END Signed;
+
+  PROCEDURE IsB(c: LONGINT): BOOLEAN;  (* B or BL *)
+  BEGIN RETURN Bits(c, 26, 5) = 5
+  END IsB;
+
+  PROCEDURE IsBL(c: LONGINT): BOOLEAN;
+  BEGIN RETURN Bits(c, 26, 6) = 37
+  END IsBL;
+
+  PROCEDURE IsBCond(c: LONGINT): BOOLEAN;
+  BEGIN RETURN Bits(c, 24, 8) = 54H
+  END IsBCond;
+
+  PROCEDURE IsMovz(c: LONGINT): BOOLEAN;  (* MOVZ w *)
+  BEGIN RETURN Bits(c, 23, 9) = 0A5H
+  END IsMovz;
+
+  PROCEDURE GetLI(c: LONGINT): LONGINT;  (* the displacement of B and BL in words *)
+  BEGIN RETURN Signed(Bits(c, 0, 26), 26)
+  END GetLI;
+
+  PROCEDURE SetLI(c, d: LONGINT): LONGINT;
+  BEGIN RETURN SetBits(c, 0, 26, d)
+  END SetLI;
+
+  PROCEDURE GetBD(c: LONGINT): LONGINT;  (* the displacement of B.cond in words *)
+  BEGIN RETURN Signed(Bits(c, 5, 19), 19)
+  END GetBD;
+
+  PROCEDURE SetBD(c, d: LONGINT): LONGINT;
+  BEGIN
+    IF (d < -40000H) OR (d >= 40000H) THEN OPM.err(917) END;  (* conditional branch too far *)
+    RETURN SetBits(c, 5, 19, d)
+  END SetBD;
+
+  PROCEDURE GetD(c: LONGINT): LONGINT;  (* the link in the 16-bit immediate of MOVZ *)
+  BEGIN RETURN Signed(Bits(c, 5, 16), 16)
   END GetD;
 
   PROCEDURE SetD(c, d: LONGINT): LONGINT;
   BEGIN
     IF (d < -8000H) OR (d >= 8000H) THEN OPM.err(909) END;
-    RETURN c - c MOD IMM16 + d MOD IMM16
+    RETURN SetBits(c, 5, 16, d)
   END SetD;
 
-  PROCEDURE GetBD(c: LONGINT): LONGINT;  (* the displacement of bc in words *)
-  BEGIN RETURN GetD(c - c MOD 4) DIV 4
-  END GetBD;
-
-  PROCEDURE SetBD(c, d: LONGINT): LONGINT;
+  (* rd := val *)
+  PROCEDURE LoadConst(rd, val: LONGINT);
+    VAR lo, hi: LONGINT;
   BEGIN
-    IF (d < -2000H) OR (d >= 2000H) THEN OPM.err(917) END;  (* conditional branch too far *)
-    RETURN c - c MOD IMM16 + (d*4) MOD IMM16 + c MOD 4
-  END SetBD;
+    lo := val MOD IMM16; hi := S.LSH(val, -16) MOD IMM16;
+    IF hi = 0 THEN Put(MOVZW + ASH(lo, 5) + rd)
+    ELSIF hi = 0FFFFH THEN Put(MOVNW + ASH(0FFFFH - lo, 5) + rd)
+    ELSIF lo = 0 THEN Put(MOVZW + ASH(1, 21) + ASH(hi, 5) + rd)
+    ELSE Put(MOVZW + ASH(lo, 5) + rd); Put(MOVKW + ASH(1, 21) + ASH(hi, 5) + rd)
+    END
+  END LoadConst;
 
-  PROCEDURE GetLI(c: LONGINT): LONGINT;  (* the displacement of b and bl in words *)
-    VAR d: LONGINT;
-  BEGIN d := c MOD 4000000H DIV 4;
-    IF d >= 800000H THEN DEC(d, 1000000H) END;
-    RETURN d
-  END GetLI;
-
-  PROCEDURE SetLI(c, d: LONGINT): LONGINT;
-  BEGIN RETURN c - c MOD 4000000H + (d*4) MOD 4000000H + c MOD 4
-  END SetLI;
-
-  PROCEDURE PutD*(op, rt, ra, d: LONGINT);  (* D form: rt, d(ra) or rt := ra op d *)
+  (* the immr:imms field of the 32-bit logical immediate v, if there is one: v is an element of e bits repeated,
+    the element a run of k ones rotated right by r *)
+  PROCEDURE LogImm(v: LONGINT; VAR enc: LONGINT): BOOLEAN;
+    VAR e, k, r, i, run, pat, w: LONGINT; mask, s: SET;
   BEGIN
-    IF (d < -8000H) OR (d >= 8000H) THEN OPM.err(909) END;
-    Put(op + ASH(rt, 21) + ASH(ra, 16) + d MOD IMM16)
-  END PutD;
+    IF (v = 0) OR (v = -1) THEN RETURN FALSE END;
+    e := 2;
+    WHILE e <= 32 DO
+      IF e = 32 THEN mask := {0..31} ELSE mask := S.VAL(SET, ASH(1, e) - 1) END;
+      k := 1;
+      WHILE k < e DO
+        run := ASH(1, k) - 1; r := 0;
+        WHILE r < e DO
+          IF r = 0 THEN pat := run
+          ELSE pat := S.VAL(LONGINT, (S.VAL(SET, S.LSH(run, -r)) + S.VAL(SET, S.LSH(run, e - r))) * mask)
+          END;
+          w := pat; i := e;
+          WHILE i < 32 DO w := S.VAL(LONGINT, S.VAL(SET, w) + S.VAL(SET, S.LSH(pat, i))); INC(i, e) END;
+          IF w = v THEN
+            s := S.VAL(SET, 3FH) - S.VAL(SET, 2*e - 1);  (* the size of the element in the high bits of imms *)
+            enc := ASH(r, 6) + S.VAL(LONGINT, s) + k - 1;
+            RETURN TRUE
+          END;
+          INC(r)
+        END;
+        INC(k)
+      END;
+      e := 2*e
+    END;
+    RETURN FALSE
+  END LogImm;
 
-  PROCEDURE PutX*(op, a, b, c: LONGINT);  (* the three register fields in their order *)
-  BEGIN Put(op + ASH(a, 21) + ASH(b, 16) + ASH(c, 11))
-  END PutX;
-
-  PROCEDURE Logical(op: LONGINT): BOOLEAN;  (* X form with the destination second (rA) *)
-    VAR xo: LONGINT;
-  BEGIN xo := op DIV 2 MOD 400H;
-    RETURN (Opcode(op) = 31) & ((xo = 28) OR (xo = 60) OR (xo = 124) OR (xo = 316) OR (xo = 444) OR
-      (xo = 24) OR (xo = 536) OR (xo = 792))
-  END Logical;
+  (* Xd|SP := Xn|SP + imm; also SP or the base register of an address *)
+  PROCEDURE AddX(d, n, imm: LONGINT);
+  BEGIN
+    IF (imm >= 0) & (imm < 1000H) THEN Put(ADDXI + ASH(imm, 10) + ASH(n, 5) + d)
+    ELSIF (imm < 0) & (imm > -1000H) THEN Put(SUBXI + ASH(-imm, 10) + ASH(n, 5) + d)
+    ELSIF imm >= 0 THEN LoadConst(TI, imm); Put(ADDXUXTW + ASH(TI, 16) + ASH(n, 5) + d)
+    ELSE LoadConst(TI, -imm); Put(SUBXUXTW + ASH(TI, 16) + ASH(n, 5) + d)
+    END
+  END AddX;
 
   PROCEDURE PutR*(op, d, a, b: LONGINT);  (* d := a op b; SUB: a - b *)
   BEGIN
-    IF op = SUB THEN PutX(SUBF, d, b, a)
-    ELSIF Logical(op) THEN PutX(op, a, d, b)
-    ELSE PutX(op, d, a, b)
+    IF ((a = SP) OR (b = SP) OR (d = SP)) & ((op = ADD) OR (op = SUB)) THEN  (* the stack pointer: extended register forms *)
+      IF b = SP THEN ASSERT(op = ADD); b := a; a := SP END;
+      IF op = ADD THEN Put(ADDXUXTW + ASH(b, 16) + ASH(a, 5) + d) ELSE Put(SUBXUXTW + ASH(b, 16) + ASH(a, 5) + d) END
+    ELSE
+      CASE op OF
+        ADD: Put(ADDW + ASH(b, 16) + ASH(a, 5) + d)
+      | SUB: Put(SUBW + ASH(b, 16) + ASH(a, 5) + d)
+      | AND: Put(ANDW + ASH(b, 16) + ASH(a, 5) + d)
+      | ANDC: Put(BICW + ASH(b, 16) + ASH(a, 5) + d)
+      | ORR: Put(ORRW + ASH(b, 16) + ASH(a, 5) + d)
+      | XOR: Put(EORW + ASH(b, 16) + ASH(a, 5) + d)
+      | NOR: Put(ORRW + ASH(b, 16) + ASH(a, 5) + d); Put(ORNW + ASH(d, 16) + ASH(ZR, 5) + d)
+      | SLW: Put(LSLVW + ASH(b, 16) + ASH(a, 5) + d)
+      | SRW: Put(LSRVW + ASH(b, 16) + ASH(a, 5) + d)
+      | SRAW: Put(ASRVW + ASH(b, 16) + ASH(a, 5) + d)
+      | ROTRW: Put(RORVW + ASH(b, 16) + ASH(a, 5) + d)
+      | MULLW: Put(MADDW + ASH(b, 16) + ASH(ZR, 10) + ASH(a, 5) + d)
+      | DIVW: Put(SDIVW + ASH(b, 16) + ASH(a, 5) + d)
+      | DIVWU: Put(UDIVW + ASH(b, 16) + ASH(a, 5) + d)
+      END
     END
   END PutR;
 
-  PROCEDURE PutI*(op, d, a, imm: LONGINT);  (* d := a op imm *)
+  PROCEDURE PutI*(op, d, a, imm: LONGINT);  (* d := a op imm; a may be VirtualFP for ADDI *)
+    VAR enc: LONGINT;
   BEGIN
-    IF op = SLLI THEN Put(RLWINM + ASH(a, 21) + ASH(d, 16) + ASH(imm MOD 32, 11) + ASH(31 - imm MOD 32, 1))
-    ELSIF op = SRLI THEN Put(RLWINM + ASH(a, 21) + ASH(d, 16) + ASH((32 - imm) MOD 32, 11) + ASH(imm MOD 32, 6) + ASH(31, 1))
-    ELSIF op = SRAI THEN Put(SRAWI + ASH(a, 21) + ASH(d, 16) + ASH(imm MOD 32, 11))
-    ELSIF (op = ORI) OR (op = XORI) OR (op = ANDI) OR (op = ORIS) OR (op = XORIS) THEN
-      IF (imm < 0) OR (imm >= IMM16) THEN OPM.err(909) END;
-      Put(op + ASH(a, 21) + ASH(d, 16) + imm MOD IMM16)
-    ELSE PutD(op, d, a, imm)
+    CASE op OF
+      ADDI:
+        IF a = VirtualFP THEN  (* the frame size is added in Exit *)
+          localAccess[lacx] := pc; localOffset[lacx] := imm; INC(lacx); Put(ADDXI + ASH(SP, 5) + d)
+        ELSIF (d = SP) OR (a = SP) THEN AddX(d, a, imm)
+        ELSIF (imm >= 0) & (imm < 1000H) THEN Put(ADDWI + ASH(imm, 10) + ASH(a, 5) + d)
+        ELSIF (imm < 0) & (imm > -1000H) THEN Put(SUBWI + ASH(-imm, 10) + ASH(a, 5) + d)
+        ELSE LoadConst(TI, imm); Put(ADDW + ASH(TI, 16) + ASH(a, 5) + d)
+        END
+    | SLLI: imm := imm MOD 32; Put(UBFMW + ASH((32 - imm) MOD 32, 16) + ASH(31 - imm, 10) + ASH(a, 5) + d)
+    | SRLI: Put(UBFMW + ASH(imm MOD 32, 16) + ASH(31, 10) + ASH(a, 5) + d)
+    | SRAI: Put(SBFMW + ASH(imm MOD 32, 16) + ASH(31, 10) + ASH(a, 5) + d)
+    | ROTRI: imm := imm MOD 32;  (* EXTR d, a, a, #imm *)
+        Put(13800000H + ASH(a, 16) + ASH(imm, 10) + ASH(a, 5) + d)
+    | ANDI, ORI, XORI:
+        IF LogImm(imm, enc) THEN
+          IF op = ANDI THEN Put(ANDWI + ASH(enc, 10) + ASH(a, 5) + d)
+          ELSIF op = ORI THEN Put(ORRWI + ASH(enc, 10) + ASH(a, 5) + d)
+          ELSE Put(EORWI + ASH(enc, 10) + ASH(a, 5) + d)
+          END
+        ELSIF imm = 0 THEN
+          IF op = ANDI THEN Put(MOVZW + d) ELSE Put(ORRW + ASH(a, 16) + ASH(ZR, 5) + d) END
+        ELSIF imm = -1 THEN
+          IF op = ANDI THEN Put(ORRW + ASH(a, 16) + ASH(ZR, 5) + d)
+          ELSIF op = ORI THEN Put(MOVNW + d)
+          ELSE Put(ORNW + ASH(a, 16) + ASH(ZR, 5) + d)
+          END
+        ELSE LoadConst(TI, imm);
+          IF op = ANDI THEN PutR(AND, d, a, TI) ELSIF op = ORI THEN PutR(ORR, d, a, TI) ELSE PutR(XOR, d, a, TI) END
+        END
+    | MULLI: LoadConst(TI, imm); PutR(MULLW, d, a, TI)
     END
   END PutI;
 
-  PROCEDURE PutF*(op, ft, fa, fb: LONGINT);  (* floating point, A or X form; register numbers MOD 32 *)
+  (* rt := rn + off or rn + off := rt, op a load or a store with an unsigned scaled offset; rn VirtualFP: the
+    frame size is added in Exit *)
+  PROCEDURE PutD*(op, rt, rn, off: LONGINT);
+    VAR scale: LONGINT;
   BEGIN
-    IF op MOD 40H = 32H THEN Put(op + ASH(ft, 21) + ASH(fa, 16) + ASH(fb, 6))  (* fmul: frc *)
-    ELSE Put(op + ASH(ft, 21) + ASH(fa, 16) + ASH(fb, 11))
+    rt := rt MOD 32;
+    IF rn = VirtualFP THEN localAccess[lacx] := pc; localOffset[lacx] := off; INC(lacx); Put(op + ASH(SP, 5) + rt)
+    ELSE
+      scale := ASH(1, Bits(op, 30, 2));
+      IF (off >= 0) & (off MOD scale = 0) & (off DIV scale < 1000H) THEN Put(op + ASH(off DIV scale, 10) + ASH(rn, 5) + rt)
+      ELSIF (off >= -256) & (off < 256) THEN Put(op - 1000000H + ASH(off MOD 200H, 12) + ASH(rn, 5) + rt)  (* LDUR, STUR *)
+      ELSE LoadConst(TI, off); Put(op - 1000000H + 20C800H + ASH(TI, 16) + ASH(rn, 5) + rt)  (* [xn, wTI, SXTW] *)
+      END
+    END
+  END PutD;
+
+  PROCEDURE PutExt*(signed16: BOOLEAN; d, a: LONGINT);  (* d := a as SHORTINT or INTEGER, sign extended *)
+  BEGIN
+    IF signed16 THEN Put(SBFMW + ASH(15, 10) + ASH(a, 5) + d) ELSE Put(SBFMW + ASH(7, 10) + ASH(a, 5) + d) END
+  END PutExt;
+
+  PROCEDURE PutNeg*(d, a: LONGINT);  (* d := -a *)
+  BEGIN Put(SUBW + ASH(a, 16) + ASH(ZR, 5) + d)
+  END PutNeg;
+
+  PROCEDURE PutMov*(d, a: LONGINT);  (* d := a, general registers, SP too *)
+  BEGIN
+    IF (d = SP) OR (a = SP) THEN Put(ADDXI + ASH(a, 5) + d) ELSE Put(ORRW + ASH(a, 16) + ASH(ZR, 5) + d) END
+  END PutMov;
+
+  PROCEDURE PutF*(op, ft, fa, fb: LONGINT);  (* floating point; register numbers MOD 32; unary: ft := op fb *)
+    VAR base: LONGINT;
+  BEGIN
+    ft := ft MOD 32; fa := fa MOD 32; fb := fb MOD 32;
+    base := op; IF ODD(op DIV Dbl) THEN DEC(base, Dbl) END;
+    IF (base = FNEG) OR (base = FABS) OR (base = FMOV) OR (op = FCVTDS) OR (op = FCVTSD) THEN Put(op + ASH(fb, 5) + ft)
+    ELSE Put(op + ASH(fb, 16) + ASH(fa, 5) + ft)
     END
   END PutF;
 
-  PROCEDURE PutTrap*( nr: LONGINT);  (* twi 31, r0, nr: always *)
-  BEGIN Put(TWI + ASH(31, 21) + nr MOD IMM16)
+  PROCEDURE PutTrap*( nr: LONGINT);  (* UDF #nr *)
+  BEGIN Put(nr MOD IMM16)
   END PutTrap;
 
-  PROCEDURE CondBits(c: LONGINT; VAR bo, bi: LONGINT);
+  PROCEDURE CondCode(c: LONGINT): LONGINT;  (* the AArch64 condition *)
   BEGIN
-    CASE c DIV 2 MOD 4 OF 0: bi := 2 | 1: bi := 0 | 2: bi := 1 END;
-    IF ODD(c) THEN bo := 4 ELSE bo := 12 END
-  END CondBits;
+    CASE c OF
+      BEQ: RETURN 0 | BNE: RETURN 1 | BLT: RETURN 11 | BGE: RETURN 10 | BGT: RETURN 12 | BLE: RETURN 13
+    | BLTU: RETURN 3 | BGEU: RETURN 2 | BGTU: RETURN 8 | BLEU: RETURN 9
+    END
+  END CondCode;
 
-  PROCEDURE PutBC*(c, disp: LONGINT);  (* branch on condition c of CR0, disp in words *)
-    VAR bo, bi: LONGINT;
-  BEGIN CondBits(c, bo, bi);
-    Put(SetBD(BC + ASH(bo, 21) + ASH(bi, 16), disp))
+  PROCEDURE PutBC*(c, disp: LONGINT);  (* branch on condition c of the flags, disp in words *)
+  BEGIN Put(SetBD(BCOND + CondCode(c), disp))
   END PutBC;
 
-  PROCEDURE PutCmp*(unsigned: BOOLEAN; rs, rt: LONGINT);
-  BEGIN
-    IF unsigned THEN PutX(CMPLW, 0, rs, rt) ELSE PutX(CMPW, 0, rs, rt) END
+  PROCEDURE PutB*(disp: LONGINT);  (* branch, disp in words *)
+  BEGIN Put(SetLI(B, disp))
+  END PutB;
+
+  PROCEDURE PutBL*(disp: LONGINT);
+  BEGIN Put(SetLI(BL, disp))
+  END PutBL;
+
+  PROCEDURE PutBLR*(r: LONGINT);  (* call the address in r *)
+  BEGIN Put(BLR + ASH(r, 5))
+  END PutBLR;
+
+  PROCEDURE PutBR*(r: LONGINT);  (* jump to the address in r *)
+  BEGIN Put(BR + ASH(r, 5))
+  END PutBR;
+
+  PROCEDURE PutAdr*(r, disp: LONGINT);  (* r := the address disp words ahead *)
+  BEGIN Put(ADR + ASH(disp MOD 80000H, 5) + r)  (* disp*4: immhi in 5..23, immlo 0 *)
+  END PutAdr;
+
+  PROCEDURE PutCmp*(unsigned: BOOLEAN; rs, rt: LONGINT);  (* 31: the zero register *)
+  BEGIN Put(CMPW + ASH(rt, 16) + ASH(rs, 5))
   END PutCmp;
 
   PROCEDURE PutCmpI*(unsigned: BOOLEAN; rs, imm: LONGINT);
   BEGIN
-    IF unsigned THEN
-      IF (imm < 0) OR (imm >= IMM16) THEN OPM.err(909) END;
-      Put(CMPLWI + ASH(rs, 16) + imm MOD IMM16)
-    ELSE PutD(CMPWI, 0, rs, imm)
+    IF (imm >= 0) & (imm < 1000H) THEN Put(CMPWI + ASH(imm, 10) + ASH(rs, 5))
+    ELSIF (imm < 0) & (imm > -1000H) THEN Put(CMNWI + ASH(-imm, 10) + ASH(rs, 5))
+    ELSE LoadConst(TI, imm); PutCmp(unsigned, rs, TI)
     END
   END PutCmpI;
 
@@ -319,11 +482,11 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
   BEGIN AllocConst(S.ADR(s[0]), SHORT(len), adr, 4)
   END AllocString;
 
-  (* n bytes at adr in the byte order of the target, big-endian: reversed on a little-endian host *)
+  (* n bytes at adr in the byte order of the target, little-endian: reversed on a big-endian host *)
   PROCEDURE AllocNumber(adr, n: LONGINT; VAR cadr: LONGINT);
   VAR b: ARRAY 8 OF CHAR; i: LONGINT;
   BEGIN
-    IF ~hostBig THEN
+    IF hostBig THEN
       i := 0; WHILE i < n DO S.GET(adr + n - 1 - i, b[i]); INC(i) END;
       AllocConst(S.ADR(b[0]), n, cadr, SHORT(SHORT(n)))
     ELSE AllocConst(adr, n, cadr, SHORT(SHORT(n)))
@@ -368,19 +531,11 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     IF ODD(cond) THEN DEC(cond) ELSE INC(cond) END
   END Invert;
 
-  PROCEDURE Swapped(c: LONGINT): LONGINT;  (* the condition with the operands exchanged *)
-  BEGIN
-    IF c MOD 8 DIV 2 = 1 THEN RETURN c + 2  (* LT, GE -> GT, LE *)
-    ELSIF c MOD 8 DIV 2 = 2 THEN RETURN c - 2
-    ELSE RETURN c
-    END
-  END Swapped;
-
   PROCEDURE Fixup*(L: Label);  (* enter pc at L, pc > L *)
     VAR c: LONGINT;
   BEGIN
     c:=code[L];
-    IF Opcode(c) = 18 THEN code[L] := SetLI(c, pc - L)
+    IF IsB(c) THEN code[L] := SetLI(c, pc - L)
     ELSE OPM.err(901)
     END
   END Fixup;
@@ -391,8 +546,8 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     IF ~CodeOvF & (L # 0) THEN
       REPEAT
         L1 := L; c := code[L1];
-        IF Opcode(c) = 16 THEN L := L1 + GetBD(c) + 1; code[L1] := SetBD(c, pc - L1)
-        ELSIF Opcode(c) = 18 THEN L := L1 + GetLI(c) + 1; code[L1] := SetLI(c, pc - L1)
+        IF IsBCond(c) THEN L := L1 + GetBD(c) + 1; code[L1] := SetBD(c, pc - L1)
+        ELSIF IsB(c) THEN L := L1 + GetLI(c) + 1; code[L1] := SetLI(c, pc - L1)
         ELSE OPM.err(918); OPM.LogWHex(c); L := L1
         END;
       UNTIL L = L1
@@ -405,8 +560,8 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     IF ~CodeOvF & (L # 0) THEN
       REPEAT
         L1 := L; c := code[L1];
-        IF Opcode(c) = 16 THEN L := L1 + GetBD(c) + 1; code[L1] := SetBD(c, val - L1 - 1)
-        ELSIF Opcode(c) = 18 THEN L := L1 + GetLI(c) + 1; code[L1] := SetLI(c, val - L1 - 1)
+        IF IsBCond(c) THEN L := L1 + GetBD(c) + 1; code[L1] := SetBD(c, val - L1 - 1)
+        ELSIF IsB(c) THEN L := L1 + GetLI(c) + 1; code[L1] := SetLI(c, val - L1 - 1)
         ELSE OPM.err(903); L := L1
         END
       UNTIL L = L1
@@ -419,14 +574,14 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     IF ~CodeOvF & (L0 # 0) THEN L2 := L0;
       LOOP
         c := code[L2];
-        IF Opcode(c) = 16 THEN L3 := L2 + GetBD(c) + 1
-        ELSIF Opcode(c) = 18 THEN L3 := L2 + GetLI(c) + 1
+        IF IsBCond(c) THEN L3 := L2 + GetBD(c) + 1
+        ELSIF IsB(c) THEN L3 := L2 + GetLI(c) + 1
         ELSE OPM.err(904); OPM.LogWHex(c); EXIT
         END;
         IF L3 = L2 THEN EXIT END ;
         L2 := L3
       END;
-      IF Opcode(c) = 16 THEN code[L2] := SetBD(c, L1 - 1 - L2) ELSE code[L2] := SetLI(c, L1 - 1 - L2) END;
+      IF IsBCond(c) THEN code[L2] := SetBD(c, L1 - 1 - L2) ELSE code[L2] := SetLI(c, L1 - 1 - L2) END;
       RETURN L0
     ELSE RETURN L1
     END
@@ -440,9 +595,9 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
       IF proc.x < shiftx THEN DEC(L, LONG(shiftTab[proc.x])); proc.x := NoShift END ;
       REPEAT
         L1 := L; c := code[L1];
-        IF Opcode(c) = 18 THEN  (* forward declared procedure *)
+        IF IsB(c) THEN  (* forward declared procedure *)
           L := L1 + GetLI(c) + 1; code[L1] := SetLI(c, pc - L1)
-        ELSIF Opcode(c) = 14 THEN  (* addi, the address of proc: a chain for the loader *)
+        ELSIF IsMovz(c) THEN  (* the address of proc: a chain for the loader *)
           L := L1 + GetD(c) + 1;
           IF keep = 0 THEN code[L1] := SetD(c, -1) ELSE code[L1] := SetD(c, keep - L1 - 1) END;
           keep := L1
@@ -458,7 +613,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
   BEGIN
     pool := pool - ReservedIRegs - tempLiveR - permLiveR;
     IF pool = {} THEN RETURN FALSE END ;
-    i := 3;
+    i := 0;
     WHILE ~(i IN pool) DO INC(i) END ;
     r := i; RETURN TRUE
   END PickR;
@@ -475,7 +630,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
         THEN
           INCL(locUsedR, rt); INCL(tempLiveR, rt);
           IF class = FrozenReg THEN INCL(frozenR, rt) END
-        ELSE OPM.err(215); rt := 3
+        ELSE OPM.err(215); rt := 4
         END
       ELSE (* class = VarReg *)
         IF LeafProc & (PickR(CallerSavedR, rt) OR PickR(CalleeSavedR, rt)
@@ -485,7 +640,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
             PickR(CalleeSavedR, rt) OR PickR(CallerSavedR, rt)
           )
         THEN INCL(locUsedR, rt); INCL(permLiveR, rt)
-        ELSE OPM.err(215); rt := 3
+        ELSE OPM.err(215); rt := 4
         END
       END
     ELSE
@@ -558,19 +713,18 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     IF r >= 32 THEN ReleaseF(r) ELSE ReleaseR(r) END
   END Release;
 
-  (* Compare the operands of the Cond item x into CR0 and return its condition. *)
+  (* Compare the operands of the Cond item x into the flags and return its condition. *)
   PROCEDURE Compare(VAR x: Item): LONGINT;
-    VAR rs, rt, c: LONGINT;
+    VAR rs, rt: LONGINT;
   BEGIN
-    rs := x.reg; rt := x.reg2; c := x.offset;
-    IF rs >= 32 THEN PutX(FCMPU, 0, rs MOD 32, rt MOD 32)
-    ELSE
-      IF (rs = 0) & (rt = 0) THEN rs := SP; rt := SP  (* a constant condition: 0 = 0 *)
-      ELSIF rs = 0 THEN rs := rt; rt := 0; c := Swapped(c)
-      END;
-      IF rt = 0 THEN PutCmpI(c >= 8, rs, 0) ELSE PutCmp(c >= 8, rs, rt) END
+    rs := x.reg; rt := x.reg2;
+    IF rs >= 32 THEN
+      IF x.descmode = 1 THEN Put(FCMP + Dbl + ASH(rt MOD 32, 16) + ASH(rs MOD 32, 5))
+      ELSE Put(FCMP + ASH(rt MOD 32, 16) + ASH(rs MOD 32, 5))
+      END
+    ELSE PutCmp(x.offset >= 8, rs, rt)
     END;
-    RETURN c
+    RETURN x.offset
   END Compare;
 
   PROCEDURE PutCond*(VAR x: Item; loc: Label; locok: BOOLEAN);
@@ -581,8 +735,8 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     ELSIF ~locok THEN disp := loc - pc - 1
     ELSE disp := loc
     END;
-    IF disp < -2000H THEN  (* far backwards *)
-      Invert(c); PutBC(c, 2); Put(SetLI(B, disp - 1))
+    IF disp < -40000H THEN  (* far backwards *)
+      Invert(c); PutBC(c, 2); PutB(disp - 1)
     ELSE PutBC(c, disp)
     END;
     Release(x.reg); Release(x.reg2)
@@ -605,9 +759,12 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     RETURN link
   END Link;
 
-  (* the two words of an access to obj (global variable, constant, procedure): see the top *)
+  (* the three words of an access to obj (global variable, constant, procedure): see the top; op uses x15 with
+    the offset 0, or is ADDI (the address) *)
   PROCEDURE PutLinked(op, rt: LONGINT; obj: OPT.Object; offset: LONGINT);
-  BEGIN Put(op + ASH(rt, 21) + Link(obj) MOD IMM16); Put(offset)
+  BEGIN
+    Put(SetD(MOVZW + T2, Link(obj))); Put(offset);
+    IF op = ADDI THEN PutMov(rt, T2) ELSE PutD(op, rt, T2, 0) END
   END PutLinked;
 
   PROCEDURE CallExt*(obj: OPT.Object);  (* call into another module (or the Kernel runtime), fixed by the loader *)
@@ -662,23 +819,12 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     x.mode := Based
   END Base;
 
-  PROCEDURE AddUpperToBase(VAR x: Item);  (* x.mode = Based, returned x.offset is sign extended 16 bit *)
-    (* the next instruction MUST use returned x.reg as base *)
-    VAR offset, base, rt: LONGINT;
+  (* x.mode = Based: the stack extension added to an offset to the virtual frame pointer (PutD and PutI take any
+    offset) *)
+  PROCEDURE AddUpperToBase(VAR x: Item);
   BEGIN
     ASSERT(x.mode = Based, 32);
-    base := x.reg;
-    IF base = VirtualFP THEN INC(x.offset, stackExt) END ;
-    offset := x.offset;
-    IF (offset >= -8000H) & (offset < 8000H) & ((base # VirtualFP) OR (offset >= -7000H) & (offset < 7000H)) THEN
-      (* VirtualFP: room for the frame size added later *)
-      IF base = VirtualFP THEN base := SP; localAccess[lacx] := pc; INC(lacx) END;
-    ELSE ASSERT(base # VirtualFP, 33);
-      rt := -1; GetR(TempReg, rt); ReleaseR(base);
-      PutD(ADDIS, rt, base, ASH(offset + 8000H, -16));
-      base := rt; x.offset := GetD(offset)
-    END ;
-    x.reg := base
+    IF x.reg = VirtualFP THEN INC(x.offset, stackExt) END
   END AddUpperToBase;
 
   PROCEDURE LoadAddr*(VAR x: Item; rt: LONGINT);  (* returned x.mode = Reg, x.reg # VirtualFP *)
@@ -688,23 +834,20 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     IF (x.offset # 0) OR (x.reg = VirtualFP) THEN
       AddUpperToBase(x); b := x.reg; ReleaseR(b);
       GetR(TempReg, rt);
-      PutD(ADDI, rt, b, x.offset);  (* b = 0: absolute *)
+      PutI(ADDI, rt, b, x.offset);
       x.reg := rt
     END ;
     x.mode := Reg; x.typ := OPT.linttyp
   END LoadAddr;
 
-  (* rt := the value of the condition in CR0 (c), 0 or 1 *)
+  (* rt := the value of the condition c of the flags, 0 or 1: CSET *)
   PROCEDURE CondValue(c, rt: LONGINT);
-    VAR bo, bi: LONGINT;
-  BEGIN CondBits(c, bo, bi);
-    Put(MFCR + ASH(rt, 21));
-    Put(RLWINM + ASH(rt, 21) + ASH(rt, 16) + ASH(bi + 1, 11) + ASH(31, 6) + ASH(31, 1));
-    IF ODD(c) THEN PutI(XORI, rt, rt, 1) END
+  BEGIN
+    Put(CSINCW + ASH(ZR, 16) + ASH(S.VAL(LONGINT, S.VAL(SET, CondCode(c)) / {0}), 12) + ASH(ZR, 5) + rt)
   END CondValue;
 
   PROCEDURE Load*(VAR x: Item; rt: LONGINT);  (* returned x.mode = Reg, x.typ must be defined if not Reg*)
-    VAR val, lower, c: LONGINT; f: SHORTINT;
+    VAR lower, c: LONGINT; f: SHORTINT;
   BEGIN
     CASE x.mode OF
       Var:
@@ -714,7 +857,6 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
           IF lower >= 64 THEN DEC(x.offset, 64) END ;
           IF f IN realSet THEN GetF(TempReg, rt) ELSE GetR(TempReg, rt) END;
           PutLinked(loadOp[f], rt MOD 32, x.obj, x.offset);
-          IF f = SInt THEN PutX(EXTSB, rt, rt, 0) END;
           x.mode := Reg; x.reg := rt;
         ELSE (* local or intermediate *)
           Base(x, rt); Load(x, rt);
@@ -722,12 +864,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     | VarPar:
         Base(x, rt); Load(x, rt)
     | Con:
-        val := x.offset;
-        GetR(TempReg, rt);
-        IF (val >= -8000H) & (val < 8000H) THEN PutD(ADDI, rt, 0, val)
-        ELSE PutD(ADDIS, rt, 0, GetD(ASH(val, -16)));
-          IF val MOD IMM16 # 0 THEN PutI(ORI, rt, rt, val MOD IMM16) END
-        END;
+        GetR(TempReg, rt); LoadConst(rt, x.offset);
         x.mode := Reg; x.reg := rt
     | XProc, IProc:
         GetR(TempReg, rt);
@@ -739,7 +876,6 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
         ReleaseR(x.reg);
         IF f IN realSet THEN GetF(TempReg, rt) ELSE GetR(TempReg, rt) END;
         PutD(loadOp[f], rt MOD 32, x.reg, x.offset);
-        IF f = SInt THEN PutX(EXTSB, rt, rt, 0) END;
         x.mode := Reg; x.reg := rt;
     | Cond:
         IF (x.Tjmp = 0) & (x.Fjmp = 0) THEN
@@ -747,12 +883,12 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
           GetR(TempReg, rt); CondValue(c, rt)
         ELSE
           GetR(TempReg, rt);
-          PutCond(x, 3, TRUE); FixLink(x.Fjmp); PutD(ADDI, rt, 0, 0); Put(SetLI(B, 2));
-          FixLink(x.Tjmp); PutD(ADDI, rt, 0, 1)
+          PutCond(x, 3, TRUE); FixLink(x.Fjmp); LoadConst(rt, 0); PutB(2);
+          FixLink(x.Tjmp); LoadConst(rt, 1)
         END;
         x.mode := Reg; x.reg := rt
     | Reg:
-    ELSE OPM.err(127); x.mode := Reg; x.reg := 3
+    ELSE OPM.err(127); x.mode := Reg; x.reg := 4
     END
   END Load;
 
@@ -767,6 +903,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
       Load(y, ry)
     END ;
     ry := y.reg;
+    IF (ry = SP) & (x.mode # Reg) THEN PutMov(TI, SP); ry := TI END;  (* 31 in a store is the zero register *)
     CASE x.mode OF
       Var:
         IF x.mnolev <= 0 THEN (* global or extern *)
@@ -787,12 +924,12 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
         rx := x.reg;
         IF ry # rx THEN
           IF rx < 32 THEN
-            IF ry < 32 THEN PutX(ORR, ry, rx, ry); ReleaseR(ry)
+            IF ry < 32 THEN PutMov(rx, ry); ReleaseR(ry)
             ELSE OPM.err(713);
             END
           ELSIF rx < 64 THEN
             IF ry < 32 THEN OPM.err(712);
-            ELSE PutF(FMR, rx MOD 32, 0, ry MOD 32)
+            ELSE Put(FMOV + Dbl + ASH(ry MOD 32, 5) + rx MOD 32)
             END
           ELSE OPM.err(708);
           END
@@ -818,62 +955,41 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     RETURN rt
   END PutIMM;
 
-  PROCEDURE Unary(op: LONGINT): BOOLEAN;
-  BEGIN RETURN (op = FNEG) OR (op = FABS) OR (op = FMR) OR (op = FRSP) OR (op = FCTIW)
-  END Unary;
-
   PROCEDURE PutFPA*(func, ft: LONGINT; VAR x, y: Item): LONGINT;  (* ft := x func y; unary: func y *)
     VAR fx, fy: LONGINT;
   BEGIN
     Load(x, -1); Load(y, -1); fx := x.reg; fy := y.reg;
     ReleaseF(fx); ReleaseF(fy);
     GetF( TempReg, ft); ASSERT( (ft>=32) & (ft<64));
-    IF Unary(func) THEN PutF(func, ft MOD 32, 0, fy MOD 32)
-    ELSE PutF(func, ft MOD 32, fx MOD 32, fy MOD 32)
-    END;
+    PutF(func, ft MOD 32, fx MOD 32, fy MOD 32);
     RETURN ft
   END PutFPA;
 
-  (* Scratch memory below the stack: a signal taken meanwhile writes below the new stack pointer. *)
-  PROCEDURE Scratch(n: LONGINT);
-  BEGIN PutD(ADDI, SP, SP, n)
-  END Scratch;
-
-  PROCEDURE IntToReal*(VAR x: Item; ft: LONGINT; single: BOOLEAN);  (* x := FLOAT(x) *)
+  PROCEDURE IntToReal*(VAR x: Item; ft: LONGINT; single: BOOLEAN);  (* x := FLOAT(x), rounded to the nearest *)
     VAR rx: LONGINT;
   BEGIN
     Load(x, -1); rx := x.reg; ReleaseR(rx); GetF(TempReg, ft);
-    (* (2^52 + 2^31 + x) - (2^52 + 2^31) from the bits 43300000 80000000 xor x *)
-    Scratch(-16);
-    PutD(ADDIS, T0, 0, 4330H); PutD(STW, T0, SP, 0); PutD(STW, T0, SP, 8);
-    PutI(XORIS, T1, rx, 8000H); PutD(STW, T1, SP, 4);
-    PutD(ADDIS, T1, 0, -8000H); PutD(STW, T1, SP, 12);
-    PutD(LFD, ft MOD 32, SP, 0); PutD(LFD, FT0 MOD 32, SP, 8);
-    PutF(FSUB + 10000000H, ft MOD 32, ft MOD 32, FT0 MOD 32);
-    Scratch(16);
-    IF single THEN PutF(FRSP, ft MOD 32, 0, ft MOD 32) END;
+    IF single THEN Put(SCVTF + ASH(rx, 5) + ft MOD 32) ELSE Put(SCVTF + Dbl + ASH(rx, 5) + ft MOD 32) END;
     x.mode := Reg; x.reg := ft
   END IntToReal;
 
   PROCEDURE RealToInt*(VAR x: Item; rt: LONGINT);  (* x := ENTIER(x), rounding toward minus infinity *)
-    VAR fx: LONGINT;
+    VAR fx: LONGINT; double: BOOLEAN;
   BEGIN
+    double := x.typ^.form = LReal;
     Load(x, -1); fx := x.reg; ReleaseF(fx); GetR(TempReg, rt);
-    Put(MTFSFI + ASH(7, 23) + ASH(3, 12));
-    PutF(FCTIW, FT0 MOD 32, 0, fx MOD 32);
-    Put(MTFSFI + ASH(7, 23));
-    Scratch(-16); PutD(STFD, FT0 MOD 32, SP, 0); PutD(LWZ, rt, SP, 4); Scratch(16);
+    IF double THEN Put(FCVTMS + Dbl + ASH(fx MOD 32, 5) + rt) ELSE Put(FCVTMS + ASH(fx MOD 32, 5) + rt) END;
     x.mode := Reg; x.reg := rt
   END RealToInt;
 
   PROCEDURE MoveBits*(VAR x: Item; rt: LONGINT; toReal: BOOLEAN);  (* SYSTEM.VAL between REAL and LONGINT *)
     VAR r: LONGINT;
   BEGIN
-    Load(x, -1); r := x.reg; Scratch(-16);
-    IF toReal THEN ReleaseR(r); GetF(TempReg, rt); PutD(STW, r, SP, 0); PutD(LFS, rt MOD 32, SP, 0)
-    ELSE ReleaseF(r); GetR(TempReg, rt); PutD(STFS, r MOD 32, SP, 0); PutD(LWZ, rt, SP, 0)
+    Load(x, -1); r := x.reg;
+    IF toReal THEN ReleaseR(r); GetF(TempReg, rt); Put(FMOVSW + ASH(r, 5) + rt MOD 32)
+    ELSE ReleaseF(r); GetR(TempReg, rt); Put(FMOVWS + ASH(r MOD 32, 5) + rt)
     END;
-    Scratch(16); x.mode := Reg; x.reg := rt
+    x.mode := Reg; x.reg := rt
   END MoveBits;
 
   PROCEDURE Add*(VAR x, y: Item; rt: LONGINT; sub: BOOLEAN);  (* x := x+-y *)
@@ -889,9 +1005,8 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
       IF sub & (y.offset # MIN(LONGINT)) THEN y.offset := -y.offset; sub := FALSE END ;
       c := y.offset;
       IF c # 0 THEN
-        IF (c < 8000H) & (c >= -8000H) THEN x.reg := PutIMM(ADDI, rt, x, c);
-        ELSIF sub THEN x.reg := PutSPC(SUB, rt, x, y)
-        ELSE x.reg := PutSPC(ADD, rt, x, y)
+        IF ~sub THEN x.reg := PutIMM(ADDI, rt, x, c)
+        ELSE x.reg := PutSPC(SUB, rt, x, y)
         END
       END
     ELSIF sub THEN x.reg := PutSPC(SUB, rt, x, y)
@@ -910,8 +1025,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
         n := 0; WHILE (n < 31) & (ASH(1, n) < c) DO INC(n) END;
         IF (c > 0) & (ASH(1, n) = c) THEN
           IF n # 0 THEN x.reg := PutIMM(SLLI, rt, x, n) ELSE Load(x, rt) END
-        ELSIF (c >= -8000H) & (c < 8000H) THEN x.reg := PutIMM(MULLI, rt, x, c)
-        ELSE x.reg := PutSPC(MULLW, rt, x, y)
+        ELSE x.reg := PutIMM(MULLI, rt, x, c)
         END
       ELSE x.reg := PutSPC(MULLW, rt, x, y)
       END;
@@ -929,8 +1043,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     IF zeroTrap THEN PutCmpI(FALSE, y.reg, 0); PutTrapUnless(BGT, ZeroTrap) END;
     IF mod THEN  (* r := x - (x quot y) * y; IF r < 0 THEN INC(r, y) END *)
       PutR(DIVW, T0, x.reg, y.reg);
-      PutR(MULLW, T0, T0, y.reg);
-      PutR(SUB, rt, x.reg, T0);
+      Put(MSUBW + ASH(y.reg, 16) + ASH(x.reg, 10) + ASH(T0, 5) + rt);
       PutI(SRAI, T1, rt, 31);
       PutR(AND, T1, T1, y.reg);
       PutR(ADD, rt, rt, T1)
@@ -986,8 +1099,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
   BEGIN i := 0; s := 0;
     WHILE i <32 DO
       IF i IN f THEN
-        rg.mode := Reg; rg.reg := i + 32; sp.mode := Based; sp.reg := base; sp.offset := offset;
-        AddUpperToBase(sp); base := sp.reg; offset := sp.offset; sp.typ := OPT.lrltyp;
+        rg.mode := Reg; rg.reg := i + 32; sp.mode := Based; sp.reg := base; sp.offset := offset; sp.typ := OPT.lrltyp;
         Move(rg, sp, LReal); INC(offset, 8); INC(s, 8)
       END ;
       INC(i, FPRegDist)
@@ -995,8 +1107,7 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     i := 0;
     WHILE i <32 DO
       IF (i IN r) THEN
-        rg.mode := Reg; rg.reg := i; sp.mode := Based; sp.reg := base; sp.offset := offset;
-        AddUpperToBase(sp); base := sp.reg; offset := sp.offset; sp.typ := OPT.linttyp;
+        rg.mode := Reg; rg.reg := i; sp.mode := Based; sp.reg := base; sp.offset := offset; sp.typ := OPT.linttyp;
         Move(rg, sp, LInt); INC(offset, 4); INC(s, 4)
       END ;
       INC(i)
@@ -1038,17 +1149,37 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     stack that cannot be touched before any store reaches memory beyond them. T0 is free at the entry; what is stored
     does not matter *)
   PROCEDURE Probe(n: LONGINT);
-    VAR hi, loop: LONGINT;
+    VAR loop: LONGINT;
   BEGIN
-    hi := ASH(n + 8000H, -16);
-    PutD(ADDIS, T0, 0, hi); PutD(ADDI, T0, T0, n - ASH(hi, 16)); PutR(ADD, T0, T0, SP);  (* the stack pointer before *)
+    LoadConst(T0, n); Put(ADDXUXTW + ASH(T0, 16) + ASH(SP, 5) + T0);  (* the stack pointer before *)
     loop := pc;
-    PutD(ADDI, T0, T0, -4096);
-    PutCmp(TRUE, SP, T0); PutBC(BGEU, 3);  (* at or below the stack pointer: done *)
+    Put(SUBXI + ASH(1, 22) + ASH(1, 10) + ASH(T0, 5) + T0);  (* sub x16, x16, #4096 *)
+    PutMov(TI, SP); PutCmp(TRUE, TI, T0); PutBC(BGEU, 3);  (* at or below the stack pointer: done *)
     PutD(STW, T0, T0, 0);
-    Put(SetLI(B, loop - pc));
+    PutB(loop - pc);
     PutD(STW, T0, SP, 0)
   END Probe;
+
+  (* the offsets to SP of the instructions of localAccess, with the frame size added *)
+  PROCEDURE FixLocals;
+    VAR i, j, instr, off, scale: LONGINT;
+  BEGIN
+    i := 0;
+    WHILE i < lacx DO
+      j := localAccess[i]; off := localOffset[i] + frameSize; instr := code[j];
+      IF Bits(instr, 23, 9) = 122H THEN  (* ADD x, sp, #imm *)
+        IF (off < 0) OR (off >= 1000H) THEN OPM.err(909) END;
+        code[j] := SetBits(instr, 10, 12, off)
+      ELSE
+        scale := ASH(1, Bits(instr, 30, 2));
+        IF (off >= 0) & (off MOD scale = 0) & (off DIV scale < 1000H) THEN code[j] := SetBits(instr, 10, 12, off DIV scale)
+        ELSIF (off >= -256) & (off < 256) THEN code[j] := instr - 1000000H + ASH(off MOD 200H, 12)
+        ELSE OPM.err(909)
+        END
+      END;
+      INC(i)
+    END
+  END FixLocals;
 
   PROCEDURE Exit*(proc: OPT.Object; VAR calleeUsed: RegSet; VAR pcOffset: INTEGER);
     VAR i, j, savedPC, shift: INTEGER; sp, fp, y: Item;
@@ -1068,15 +1199,17 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     ELSE
       saveR := {}; saveF := {}
     END ;
+    INC(callArea, (-callArea) MOD 16);  (* the stack pointer stays a multiple of 16 *)
     IF dynArrCopied THEN
-      IF code[resCallArea] = ADDI + ASH(SP, 21) + ASH(SP, 16) THEN  (* addi sp, sp, 0 from OPC.Enter *)
-        code[resCallArea] := SetD(code[resCallArea], -callArea)
+      IF code[resCallArea] = ADDXI + ASH(SP, 5) + SP THEN  (* add sp, sp, #0 from OPC.Enter *)
+        IF callArea >= 1000H THEN OPM.err(909) END;
+        code[resCallArea] := SUBXI + ASH(callArea, 10) + ASH(SP, 5) + SP
       ELSE OPM.err(920); OPM.LogWHex( code[resCallArea]);
       END;
     END ;
     (* entry code: *)
     savedPC := pc; pc := thisProc; curshiftx := NoShift;
-    IF ~LeafProc THEN INCL(saveR, RA); Put(MFLR + ASH(RA, 21)) END ;
+    IF ~LeafProc THEN INCL(saveR, RA) END ;
     IF ~NoFP THEN INCL(saveR, FP) END ;
     calleeSize := 0; i := 0;
     WHILE i < 32 DO
@@ -1088,32 +1221,22 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
       IF i IN saveR THEN INC(calleeSize, 4) END ;
       INC(i)
     END ;
-    INC(calleeSize, calleeSize MOD 8);  (* +0 or +4 *)
+    INC(calleeSize, (-(calleeSize - varSize + callArea)) MOD 16);  (* the frame a multiple of 16 *)
     frameSize := calleeSize - varSize + callArea;
     IF dynArrCopied THEN spdisp := calleeSize - varSize ELSE spdisp := frameSize END ;
-    sp.mode := Reg; sp.reg := SP;
-    IF ~NoFP & (spdisp >= 8000H) THEN y.mode := Reg; y.reg := T1; Move(y, sp, LInt)
-    END ;
-    y.mode := Con; y.offset := spdisp; Add(sp, y, SP, TRUE);
+    IF spdisp > 0 THEN AddX(SP, SP, -spdisp) END;
     IF spdisp > 4096 THEN Probe(spdisp) END ;  (* polpo *)
     IF dynArrCopied THEN offset := 0 ELSE offset := callArea END ;
     SaveRegs(saveR, saveF, offset, dummy);
-    IF ~NoFP THEN
-      IF spdisp >= 8000H THEN fp.mode := Reg; fp.reg := FP; y.mode := Reg; y.reg := T1; Move(fp, y, LInt);
-      ELSE sp.mode := Reg; sp.reg := SP; y.mode := Con; y.offset := spdisp; Add(sp, y, FP, FALSE);
-      END
-    ELSE i := 0;
-      WHILE i < lacx DO
-        j := localAccess[i]; INC(i); instr := code[j];
-        code[j] := SetD(instr, GetD(instr) + frameSize)
-      END
+    IF ~NoFP THEN AddX(FP, SP, spdisp)
+    ELSE FixLocals
     END ;
     shift := thisProc + MaxEntryCode - pc; pcOffset := shift;
     i := 0;
     WHILE i < adjlx DO
       j := adjustLink[i]; INC(i); instr := code[j];
-      IF Opcode(instr) = 18 THEN code[j] := SetLI(instr, GetLI(instr) + shift)
-      ELSE code[j] := SetD(instr, GetD(instr) + shift)  (* two words to the loader *)
+      IF IsB(instr) THEN code[j] := SetLI(instr, GetLI(instr) + shift)
+      ELSE code[j] := SetD(instr, GetD(instr) + shift)  (* three words to the loader *)
       END
     END ;
     shiftTab[shiftx] := shift; INC(shiftx);
@@ -1126,28 +1249,23 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
       fp.mode := Reg; fp.reg := FP; y.mode := Reg; y.reg := T0; Move(y, fp, LInt);
       RestoreRegs(saveR, saveF, varSize - calleeSize, T0, dummy)
     END ;
-    sp.mode := Reg; sp.reg := SP;
     IF NoFP THEN
-      IF (frameSize > 0) THEN y.mode := Con; y.offset := frameSize; Add(sp, y, SP, FALSE) END;
-    ELSE y.mode := Reg; y.reg := T0; Move(sp, y, LInt)
+      IF (frameSize > 0) THEN AddX(SP, SP, frameSize) END;
+    ELSE PutMov(SP, T0)
     END;
-    IF ~LeafProc THEN Put(MTLR + ASH(RA, 21)) END;
-    Put(BLR);
+    Put(RET);
     saved.r := saveR; saved.f := saveF;
   END Exit;
 
   PROCEDURE SaveRegisters*(calleeUsed: RegSet; argSize: LONGINT; VAR saved, live: RegSet);  (* argSize aligned to 8 *)
-    VAR sp, ext: Item; saveSize, patch: LONGINT;
+    VAR saveSize, patch: LONGINT;
   BEGIN
     saved.r := (tempLiveR + permLiveR)*calleeUsed.r; live.r := tempLiveR; live.frozen := frozenR;
     saved.f := (tempLiveF + permLiveF)*calleeUsed.f; live.f := tempLiveF;
     saveSize := 0; patch := 0;
     IF (saved.r # {}) OR (saved.f # {}) THEN (* something to save *)
       IF RegsSaved THEN  (* extend stack *)
-        sp.mode := Reg; sp.reg := SP;
-        ext.mode := Con; ext.offset := 1;  (* 1 to be patched *)
-        Add(sp, ext, SP, TRUE);
-        patch := pc-1
+        patch := pc; Put(SUBXI + ASH(1, 10) + ASH(SP, 5) + SP)  (* sub sp, sp, #1, to be patched *)
       ELSE RegsSaved := TRUE
       END ;
       SaveRegs(saved.r, saved.f, argSize, saveSize);
@@ -1157,17 +1275,16 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
     INC(saveSize, argSize);
     IF saveSize > callArea THEN callArea := saveSize END ;
     IF patch # 0 THEN
-      IF code[patch] = ADDI + ASH(SP, 21) + ASH(SP, 16) + 0FFFFH THEN  (* addi sp, sp, -1 *)
-        code[patch] := SetD(code[patch], -saveSize);
-        OPM.err(-715);
-      ELSE OPM.err(-916); OPM.LogWHex( code[patch]);
-      END;
+      INC(saveSize, (-saveSize) MOD 16);
+      IF saveSize >= 1000H THEN OPM.err(909) END;
+      code[patch] := SetBits(code[patch], 10, 12, saveSize);
+      OPM.err(-715);
       INC(stackExt, saveSize)
     END
   END SaveRegisters;
 
   PROCEDURE RestoreRegisters*(VAR x: Item; argSize: LONGINT; saved, live: RegSet);
-    VAR y, sp, ext: Item; rt, rx, saveSize: LONGINT; f: SHORTINT;
+    VAR y: Item; rt, rx, saveSize: LONGINT; f: SHORTINT;
   BEGIN
     tempLiveR := live.r; tempLiveF := live.f; frozenR := live.frozen;
     IF x.typ # OPT.notyp THEN
@@ -1186,10 +1303,8 @@ field descmode is the mode of an open array descriptor, reg2 -> reg, Tjmp -> off
       IF stackExt = 0 THEN
         RegsSaved := FALSE
       ELSE
-        INC(saveSize, argSize);
-        sp.mode := Reg; sp.reg := SP;
-        ext.mode := Con; ext.offset := saveSize;
-        Add(sp, ext, SP, FALSE);
+        INC(saveSize, argSize); INC(saveSize, (-saveSize) MOD 16);
+        AddX(SP, SP, saveSize);
         DEC(stackExt, saveSize)
       END
     END
@@ -1486,14 +1601,14 @@ BEGIN
   loadOp[Byte] := LBZ;
   loadOp[Bool] := LBZ;
   loadOp[Char] := LBZ;
-  loadOp[SInt] := LBZ;  (* and extsb *)
+  loadOp[SInt] := LBSX;
   loadOp[Int] := LHA;
   loadOp[LInt] := LWZ;
   loadOp[Real] := LFS;
   loadOp[LReal] := LFD;
   loadOp[Set] := LWZ;
-  loadOp[String] := NOP;
-  loadOp[NilTyp] := NOP;
+  loadOp[String] := LWZ;
+  loadOp[NilTyp] := LWZ;
   loadOp[NoTyp] := LWZ;
   loadOp[ProcTyp] := LWZ;
   loadOp[Pointer] := LWZ;
@@ -1507,8 +1622,8 @@ BEGIN
   storeOp[Real] := STFS;
   storeOp[LReal] := STFD;
   storeOp[Set] := STW;
-  storeOp[String] := NOP;
-  storeOp[NilTyp] := NOP;
+  storeOp[String] := STW;
+  storeOp[NilTyp] := STW;
   storeOp[NoTyp] := STW;
   storeOp[ProcTyp] := STW;
   storeOp[Pointer] := STW;
