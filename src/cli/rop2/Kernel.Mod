@@ -72,6 +72,7 @@ CONST
   RISCV="RISC-V";
   RISCV64="RISCV64";  (* polpo: RISC-V 64 with 32-bit addresses, as RISC-V *)
   AARCH64="AARCH64";  (* polpo: AArch64 with 32-bit addresses; frames saved as on the PowerPC *)
+  AMD64="AMD64";  (* polpo: x86-64 with 32-bit addresses; frames saved as on the PowerPC, the return address at FP-8 *)
   MIPS="MIPS";
   MIPSBE="MIPSBE";  (* polpo: MIPS big-endian, treated as MIPS *)
   PPC="PPC";  (* polpo: PowerPC, 32-bit *)
@@ -479,7 +480,7 @@ BEGIN
       IF ODD(ASH(saver, -i)) THEN SYSTEM.GET( adr, Linux0.Regs[ i]); INC(adr, 4); END;
       INC(i);
     UNTIL i=15;
-  ELSIF (Linux0.ARCH=PPC) OR (Linux0.ARCH=AARCH64) THEN  (* polpo: POPL/QOPL.SaveRegs, the floating point registers first,
+  ELSIF (Linux0.ARCH=PPC) OR (Linux0.ARCH=AARCH64) OR (Linux0.ARCH=AMD64) THEN  (* polpo: POPL/QOPL/YOPL.SaveRegs, the floating point registers first,
       then the integer registers up (r0 or x30 the return address) *)
     i:=0;
     REPEAT IF ODD(ASH(savef, -i)) THEN INC(adr, 8) END; INC(i) UNTIL i=32;
@@ -498,7 +499,9 @@ BEGIN
       UNTIL i=0
     END
   END;
-  pc:=Linux0.Regs[ Linux0.LR];
+  IF Linux0.ARCH=AMD64 THEN SYSTEM.GET( fp-8, pc)  (* polpo: CALL put it below the stack pointer of the caller *)
+  ELSE pc:=Linux0.Regs[ Linux0.LR]
+  END
 END GetFrame;
 
 (** Trace - call p for each procedure on the stack of a trap at pc, sp being the stack pointer
@@ -731,6 +734,8 @@ BEGIN
       IF j MOD 8000H= Linux0.XTRAP THEN trap:= ASH(j, -15) END;
     ELSIF Linux0.ARCH=AARCH64 THEN  (* polpo: UDF #nr *)
       IF j DIV 10000H = 0 THEN trap:= j END;
+    ELSIF Linux0.ARCH=AMD64 THEN  (* polpo: UD2, then the number in 2 bytes *)
+      IF j MOD 10000H = Linux0.XTRAP THEN trap:= j DIV 10000H MOD 10000H END;
     END;
   END;
 
@@ -1793,7 +1798,7 @@ END InitTrap;
 BEGIN
   SYSTEM.GETREG( Linux0.SP, StackOrg);  (* SP *)
   IF Linux0.ARCH = M68K THEN INC(StackOrg, 4)  (* polpo: LINK A6, #0 of this body *)
-  ELSIF Linux0.ARCH = AARCH64 THEN StackOrg := 7EFFFFF0H  (* polpo: where the entry code of rlinker puts the stack *)
+  ELSIF (Linux0.ARCH = AARCH64) OR (Linux0.ARCH = AMD64) THEN StackOrg := 7EFFFFF0H  (* polpo: where the entry code of rlinker puts the stack *)
   ELSE INC(StackOrg, 18H)  (* diff between SP and FP *)
   END;
   Linux0.StackOrg := StackOrg;  (* polpo: also in Linux0, as on x86 and ARM *)
