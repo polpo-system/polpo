@@ -242,7 +242,8 @@ END Idle;
 PROCEDURE PollMouseFB;
 VAR e: InputEvent;  res, n: LONGINT; b: ARRAY 4 OF CHAR; ev: ARRAY 6 OF LONGINT;
 BEGIN
-  n:= SIZE(InputEvent); IF Linux0.ARCH = "RISCV64" THEN n:= 24 END;  (* polpo: the timeval of 64-bit Linux has 16 bytes *)
+  n:= SIZE(InputEvent);
+  IF (Linux0.ARCH = "RISCV64") OR (Linux0.ARCH = "AARCH64") THEN n:= 24 END;  (* polpo: the timeval of 64-bit Linux has 16 bytes *)
   WHILE Ready(mfd, 0) DO
     IF iemouse THEN
       res:= Linux0.Read0( mfd, SYSTEM.ADR( ev), n);
