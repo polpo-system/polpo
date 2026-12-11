@@ -38,6 +38,13 @@ else
 AARCH64 = qemu-aarch64 -B 0x100000000 bin/aarch64/loksh
 endif
 
+# x86-64 runs on an x86-64 machine itself; qemu-x86_64 -B elsewhere, as for riscv64
+ifneq ($(filter x86_64 amd64,$(HOSTARCH)),)
+AMD64 = bin/amd64/loksh
+else
+AMD64 = qemu-x86_64 -B 0x100000000 bin/amd64/loksh
+endif
+
 ifneq ($(filter mips,$(HOSTARCH)),)
 MIPS = bin/mips/loksh
 else
@@ -186,6 +193,26 @@ aarch64-run:
 aarch64-shell:
 		$(AARCH64)
 
+# ---- x86-64 (x86-64 code, 32-bit addresses) ----
+
+# cross compile the x86-64 system on x86
+amd64:
+		$(X86) < tools/rop2-cross.Tool
+		$(X86) < tools/amd64.Tool
+		mv bin/amd64/loksh.new bin/amd64/loksh
+
+# build the x86-64 system with its own compiler
+amd64-native:
+		$(AMD64) < tools/amd64.Tool
+		mv bin/amd64/loksh.new bin/amd64/loksh
+
+# start the x86-64 desktop / console
+amd64-run:
+		$(AMD64) System.Init
+
+amd64-shell:
+		$(AMD64)
+
 # ---- MIPS (32-bit little-endian) ----
 
 # cross compile the MIPS system on x86
@@ -300,7 +327,7 @@ armv7-sixel:
 armv7-x11:
 		$(X86) portia.Build /armv7 /y display-x11
 
-.PHONY: release fast sixel x11 arm arm-native arm-run arm-shell arm-sixel arm-x11 riscv riscv-native riscv-run riscv-shell riscv-sixel riscv-x11 riscv64 riscv64-native riscv64-run riscv64-shell aarch64 aarch64-native aarch64-run aarch64-shell mips mips-native mips-run mips-shell mips-sixel mips-x11 mipsbe mipsbe-native mipsbe-run mipsbe-shell ppc ppc-native ppc-run ppc-shell m68k m68k-native m68k-run m68k-shell armv7 armv7-native armv7-run armv7-shell armv7-sixel armv7-x11
+.PHONY: release fast sixel x11 arm arm-native arm-run arm-shell arm-sixel arm-x11 riscv riscv-native riscv-run riscv-shell riscv-sixel riscv-x11 riscv64 riscv64-native riscv64-run riscv64-shell aarch64 aarch64-native aarch64-run aarch64-shell amd64 amd64-native amd64-run amd64-shell mips mips-native mips-run mips-shell mips-sixel mips-x11 mipsbe mipsbe-native mipsbe-run mipsbe-shell ppc ppc-native ppc-run ppc-shell m68k m68k-native m68k-run m68k-shell armv7 armv7-native armv7-run armv7-shell armv7-sixel armv7-x11
 
 # make release V=0.2.0: VERSION gets the version and today's date (UTC), shown when the desktop
 # starts; it is committed and tagged v0.2.0. Push with: git push origin main v0.2.0 (and codeberg)
