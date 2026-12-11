@@ -17,6 +17,7 @@ MODULE RCompiler;  (* RC 6.3.89 / 17.6.93 *)  (* object model 19.1.94 *)
     mipsbetag=0F8X;  (* polpo: MIPS big-endian *)
     ppctag=0F7X;  (* polpo: PowerPC *)
     riscv64tag=0FEX;  (* polpo: RISC-V 64 *)
+    aarch64tag=0FCX;  (* polpo: AArch64 *)
     OptionChar = "\";
     SignOnMessage = "ROP2 Compiler  RC  10.2.94; p.m. 2016-11-22";
 
@@ -231,6 +232,10 @@ PROCEDURE CompileV64*;
 BEGIN  Compile1("VOPV", "riscv64", riscv64tag);
 END CompileV64;
 
+PROCEDURE CompileA64*;
+BEGIN  Compile1("QOPV", "aarch64", aarch64tag);
+END CompileA64;
+
 PROCEDURE Compile*;
 BEGIN
   IF Linux0.ARCH="M68K" THEN Compile1("KOPV", "m68k", 0F6X);
@@ -239,6 +244,7 @@ BEGIN
   ELSIF Linux0.ARCH="MIPS" THEN Compile1("MOPV", "mips", mipstag);
   ELSIF  Linux0.ARCH="RISC-V" THEN Compile1("VOPV", "riscv", riscvtag);
   ELSIF  Linux0.ARCH="RISCV64" THEN Compile1("VOPV", "riscv64", riscv64tag);
+  ELSIF  Linux0.ARCH="AARCH64" THEN Compile1("QOPV", "aarch64", aarch64tag);
   ELSE Compile1("AOPV", "armv7", armv7tag)
   END; 
 END Compile;
