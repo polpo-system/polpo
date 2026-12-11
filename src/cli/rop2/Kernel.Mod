@@ -1178,9 +1178,7 @@ END FinalizeObjs;
 PROCEDURE ^NewSys(size: LONGINT): ADDRESS;
 PROCEDURE ^GetTimer*( ):LONGINT;
 
-(** GC - Immediately activate the garbage collector. *)
-
-PROCEDURE GC*;
+PROCEDURE Collect;
   VAR i, p, sp, ptradr: LONGINT; m: Module; ptr: BlockPtr;  avail, largest, t0, tf0, tf1, st: LONGINT;
     regs: ARRAY 32 OF LONGINT;
 BEGIN
@@ -1256,6 +1254,22 @@ BEGIN
     Linux0.break := FALSE;
     HALT(80H+13)  (* Keyboard interrupt *)
   END;
+END Collect;
+
+(* polpo: 2 KB below the stack pointer cleared, where the frames of the collector will lie: a word of a frame that is not
+  written (the place of a variable kept in a register, say) still held what an earlier call had left there, a pointer
+  perhaps, which the scan of the stack then took for a live one *)
+PROCEDURE ClearStack;
+  VAR sp, a: LONGINT;
+BEGIN
+  SYSTEM.GETREG(Linux0.SP, sp); a := sp - 2048;
+  WHILE a < sp DO SYSTEM.PUT(a, LONG(LONG(0))); INC(a, 4) END
+END ClearStack;
+
+(** GC - Immediately activate the garbage collector. *)
+PROCEDURE GC*;
+BEGIN
+  ClearStack; Collect
 END GC;
 
 PROCEDURE^ GrowHeap( size: LONGINT);
