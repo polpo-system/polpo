@@ -92,12 +92,12 @@ BEGIN  (* read with Linux0: Files.Old would map the file for writing, and then i
   n := Linux0.Read0(fd, SYSTEM.ADR(b[0]), 20); fd := Linux0.Close0(fd);
   IF n # 20 THEN RETURN FALSE END;
   IF (b[0] # 7FX) OR (b[1] # "E") OR (b[2] # "L") OR (b[3] # "F") THEN RETURN FALSE END;
-  IF ((arch = "riscv64") OR (arch = "aarch64")) # (b[4] = 2X) THEN RETURN FALSE END;  (* 64-bit class *)
+  IF ((arch = "riscv64") OR (arch = "aarch64") OR (arch = "amd64")) # (b[4] = 2X) THEN RETURN FALSE END;  (* 64-bit class *)
   big := (arch = "mipsbe") OR (arch = "ppc") OR (arch = "m68k");
   IF big THEN machine := ORD(b[18]) * 256 + ORD(b[19]) ELSE machine := ORD(b[19]) * 256 + ORD(b[18]) END;
   IF arch = "x86" THEN want := 3 ELSIF (arch = "arm") OR (arch = "armv7") THEN want := 40
   ELSIF (arch = "riscv") OR (arch = "riscv64") THEN want := 243 ELSIF (arch = "mips") OR (arch = "mipsbe") THEN want := 8
-  ELSIF arch = "ppc" THEN want := 20 ELSIF arch = "aarch64" THEN want := 183 ELSE want := 4
+  ELSIF arch = "ppc" THEN want := 20 ELSIF arch = "aarch64" THEN want := 183 ELSIF arch = "amd64" THEN want := 62 ELSE want := 4
   END;
   RETURN (big = (b[5] = 2X)) & (machine = want) & (ORD(b[16]) + ORD(b[17]) = 2)  (* ET_EXEC *)
 END ELF;
@@ -108,14 +108,14 @@ BEGIN IF Exists(name) THEN Files.Delete(name, res) END
 END Delete;
 
 PROCEDURE Run*;
-VAR st: LONGINT; i, res: INTEGER; arch, out, args: Name; archs: ARRAY 9 OF Name;
+VAR st: LONGINT; i, res: INTEGER; arch, out, args: Name; archs: ARRAY 10 OF Name;
 BEGIN
   checks := 0; fails := 0;
   IF Linux0.ARCH = "X86" THEN host := "x86" ELSIF Linux0.ARCH = "ARM" THEN host := "arm"
   ELSIF Linux0.ARCH = "RISC-V" THEN host := "riscv" ELSIF Linux0.ARCH = "MIPS" THEN host := "mips"
   ELSIF Linux0.ARCH = "MIPSBE" THEN host := "mipsbe" ELSIF Linux0.ARCH = "PPC" THEN host := "ppc"
   ELSIF Linux0.ARCH = "M68K" THEN host := "m68k" ELSIF Linux0.ARCH = "RISCV64" THEN host := "riscv64"
-  ELSIF Linux0.ARCH = "AARCH64" THEN host := "aarch64"
+  ELSIF Linux0.ARCH = "AARCH64" THEN host := "aarch64" ELSIF Linux0.ARCH = "AMD64" THEN host := "amd64"
   ELSE host := "armv7"
   END;
   Source("zq_proga.Mod", "MODULE ZqProgA; IMPORT Kernel, Files; VAR f: Files.File; R: Files.Rider;",
@@ -152,8 +152,9 @@ BEGIN
   IF host = "x86" THEN
     archs[0] := "arm"; archs[1] := "armv7"; archs[2] := "riscv"; archs[3] := "mips";
     archs[4] := "mipsbe"; archs[5] := "ppc"; archs[6] := "m68k"; archs[7] := "riscv64"; archs[8] := "aarch64";
+    archs[9] := "amd64";
     i := 0;
-    WHILE i < 9 DO
+    WHILE i < 10 DO
       arch := archs[i]; out := "zq_proga."; Append(out, arch);
       args := "/arch "; Append(args, arch); Append(args, " /out "); Append(args, out); Append(args, " zq_proga.Mod");
       Delete(out);

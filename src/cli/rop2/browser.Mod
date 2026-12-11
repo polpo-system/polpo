@@ -374,6 +374,7 @@ BEGIN
   ELSIF Linux0.ARCH="PPC" THEN m:=Modules.ThisMod("POPV");
   ELSIF Linux0.ARCH="M68K" THEN m:=Modules.ThisMod("KOPV");
   ELSIF Linux0.ARCH="AARCH64" THEN m:=Modules.ThisMod("QOPV");
+  ELSIF Linux0.ARCH="AMD64" THEN m:=Modules.ThisMod("YOPV");
   END;  (* the back end of this port: it sets OPT.typSize *)
   Texts.OpenWriter(W)
 END browser.
