@@ -37,7 +37,7 @@ BEGIN
   Out.String("  /main Module.Command  the program then calls the command, with the program's"); Out.Ln;
   Out.String("                        arguments as its parameters (as loksh Module.Command)"); Out.Ln;
   Out.String("  /out file             the program's file; the module's name without it"); Out.Ln;
-  Out.String("  /arch a               x86, arm, armv7, riscv, riscv64, mips, mipsbe, ppc or m68k;"); Out.Ln;
+  Out.String("  /arch a               x86, arm, armv7, aarch64, riscv, riscv64, mips, mipsbe, ppc or m68k;"); Out.Ln;
   Out.String("                        this machine's without it"); Out.Ln;
   Out.String("  A trap in the program is shown on the standard error; the exit status is then 2."); Out.Ln;
   Out.Ln;
@@ -71,6 +71,7 @@ BEGIN
   ELSIF Linux0.ARCH = "RISC-V" THEN COPY("riscv", a) ELSIF Linux0.ARCH = "MIPS" THEN COPY("mips", a)
   ELSIF Linux0.ARCH = "MIPSBE" THEN COPY("mipsbe", a) ELSIF Linux0.ARCH = "PPC" THEN COPY("ppc", a)
   ELSIF Linux0.ARCH = "M68K" THEN COPY("m68k", a) ELSIF Linux0.ARCH = "RISCV64" THEN COPY("riscv64", a)
+  ELSIF Linux0.ARCH = "AARCH64" THEN COPY("aarch64", a)
   ELSE COPY("armv7", a)
   END
 END HostArch;
@@ -78,7 +79,7 @@ END HostArch;
 PROCEDURE Known(VAR a: ARRAY OF CHAR): BOOLEAN;
 BEGIN
   RETURN (a = "x86") OR (a = "arm") OR (a = "armv7") OR (a = "riscv") OR (a = "mips") OR (a = "mipsbe")
-    OR (a = "ppc") OR (a = "m68k") OR (a = "riscv64")
+    OR (a = "ppc") OR (a = "m68k") OR (a = "riscv64") OR (a = "aarch64")
 END Known;
 
 PROCEDURE Compiler(VAR cmd: ARRAY OF CHAR);
@@ -87,6 +88,7 @@ BEGIN
   ELSIF arch = "armv7" THEN COPY("a7compiler.Compile", cmd) ELSIF arch = "riscv" THEN COPY("rvcompiler.Compile", cmd)
   ELSIF arch = "mips" THEN COPY("mcompiler.Compile", cmd) ELSIF arch = "mipsbe" THEN COPY("mbcompiler.Compile", cmd)
   ELSIF arch = "ppc" THEN COPY("pcompiler.Compile", cmd) ELSIF arch = "riscv64" THEN COPY("rv64compiler.Compile", cmd)
+  ELSIF arch = "aarch64" THEN COPY("a64compiler.Compile", cmd)
   ELSE COPY("kcompiler.Compile", cmd)
   END
 END Compiler;
@@ -96,7 +98,8 @@ PROCEDURE RTarget(VAR opt: ARRAY OF CHAR);
 BEGIN
   IF arch = "armv7" THEN COPY("/a", opt) ELSIF arch = "riscv" THEN COPY("/v", opt)
   ELSIF arch = "mips" THEN COPY("/m", opt) ELSIF arch = "mipsbe" THEN COPY("/b", opt)
-  ELSIF arch = "ppc" THEN COPY("/w", opt) ELSIF arch = "riscv64" THEN COPY("/v64", opt) ELSE COPY("/k", opt)
+  ELSIF arch = "ppc" THEN COPY("/w", opt) ELSIF arch = "riscv64" THEN COPY("/v64", opt)
+  ELSIF arch = "aarch64" THEN COPY("/a64", opt) ELSE COPY("/k", opt)
   END
 END RTarget;
 

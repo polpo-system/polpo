@@ -14,7 +14,7 @@ MODULE genarden;  (** the recipes of the base system of polpo for the package tr
 IMPORT Kernel, Files, FATFiles, Root, Texts0, Oberon := Oberon0, Texts, TOML, Out;
 
 CONST
-  NameLen = 256; MaxArchs = 9; MaxLine = 1024;
+  NameLen = 256; MaxArchs = 10; MaxLine = 1024;
   Version = "0.1.0";
 
 TYPE
@@ -462,6 +462,7 @@ BEGIN
   Recipe("build", 0, TRUE); Recipe("arm-cross", 0, FALSE); Recipe("rop2-cross", 0, FALSE);
   Recipe("arm", 1, TRUE); Recipe("riscv", 2, TRUE); Recipe("mips", 3, TRUE); Recipe("armv7", 4, TRUE);
   Recipe("mipsbe", 5, TRUE); Recipe("ppc", 6, TRUE); Recipe("m68k", 7, TRUE); Recipe("riscv64", 8, TRUE);
+  Recipe("aarch64", 9, TRUE);
   p := packages;  (* sources not in the recipes, on every architecture *)
   WHILE p # NIL DO
     it := Items(p.sec, "extra");
@@ -491,5 +492,5 @@ END Run;
 
 BEGIN
   archs[0] := "x86"; archs[1] := "arm"; archs[2] := "riscv"; archs[3] := "mips"; archs[4] := "armv7";
-  archs[5] := "mipsbe"; archs[6] := "ppc"; archs[7] := "m68k"; archs[8] := "riscv64"
+  archs[5] := "mipsbe"; archs[6] := "ppc"; archs[7] := "m68k"; archs[8] := "riscv64"; archs[9] := "aarch64"
 END genarden.
