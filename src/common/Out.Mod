@@ -26,7 +26,7 @@ BEGIN
   IF writer # NIL THEN writer(s, len) ELSIF len > 0 THEN n := Linux0.Write0(1, SYSTEM.ADR(s[0]), len) END
 END Write;
 
-PROCEDURE Flush;  (* the characters of W, line ends as LF *)
+PROCEDURE Flush*;  (** writes what waits to be written (Out writes at once; programs of voc call Flush) *)
   VAR R: Texts0.Reader; s: ARRAY 64 OF CHAR; i, n: LONGINT;
 BEGIN
   Texts0.Append(T, W.buf); Texts0.OpenReader(R, T, 0); n := T.len; i := 0;
