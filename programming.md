@@ -913,13 +913,62 @@ qemu-arm bin/arm/loksh Module.Command, qemu-riscv32 bin/riscv/loksh ... or
 qemu-mipsel bin/mips/loksh ....
 
 Modules written for voc, the Oberon compiler that translates to C, reach the operating system
-through voc's modules Platform and Args. polpo has both, with the same names and parameters, for
-the procedures such modules use: Platform.Time, Delay, GetClock, GetTimeOfDay, GetEnv, getEnv,
-SetInterruptHandler and Exit, and Args.argc, Get, GetInt, Pos, GetEnv and getEnv. The header of
+through voc's modules Platform, Args and Heap. polpo has them, with the same names and parameters,
+for the procedures such modules use: Platform.Time, Delay, GetClock, GetTimeOfDay, GetEnv, getEnv,
+SetInterruptHandler, Exit, Read and the terminal states that crt uses, Args.argc, Get, GetInt, Pos,
+GetEnv and getEnv, and Heap.InstallTermHandler. The header of
 src/cli/Platform.Mod lists where they differ from voc: polpo's clock is UTC, and a program whose
 interrupt handler returns ends as after a trap. In voc, HALT(n) ends the program with the exit
 status n; on polpo HALT is a trap, so such code calls Platform.Exit(n). Your own modules use
 Kernel, Linux0 and Files instead.
+
+## Full screen console programs
+
+crt, taken from voc, is the module for programs that use the whole terminal: games, menus, editors.
+GotoXY(x, y) puts the cursor at column x and line y, counted from 1; ClrScr clears the screen, ClrEol
+the rest of the line. TextColor and TextBackground choose among the 16 colours from crt.Black to
+crt.White (crt.Blink added makes the text blink), HighVideo, LowVideo and NormVideo the brightness.
+ScreenWidth() and ScreenHeight() give the size of the terminal, 80 and 24 if there is none, and
+Delay(ms) waits.
+
+The keyboard is read after crt.Open(). KeyPressed() tells whether a key has come, without waiting;
+ReadKey() waits for the next key and returns its character code, or one of crt.KeyUp, KeyDown,
+KeyLeft, KeyRight, KeyHome, KeyEnd, KeyPgUp, KeyPgDn, KeyIns, KeyDel and KeyF1 to KeyF12. Open puts
+the terminal into raw mode: no echo, no line editing, and Ctrl+C arrives as the key 3 and does not
+stop the command. crt.Close gives the terminal its settings back, and it is called by itself
+when the program ends or the command is stopped by a trap. Open returns FALSE when the standard input
+is no terminal (a pipe or a file), and in the desktop, which has no terminal.
+
+```
+MODULE Keys;  (* loksh Keys.Run: the codes of the keys pressed, until Escape or Ctrl+C *)
+IMPORT crt, Out;
+
+PROCEDURE Run*;
+VAR key: INTEGER;
+BEGIN
+  IF crt.Open() THEN
+    crt.ClrScr;
+    Out.String("Press keys; Escape or Ctrl+C exits."); Out.Ln;
+    LOOP
+      IF crt.KeyPressed() THEN
+        key := crt.ReadKey();
+        IF (key = crt.KeyEsc) OR (key = 3) THEN EXIT END;
+        crt.GotoXY(1, 3); crt.ClrEol; Out.Int(key, 0)
+      END;
+      crt.Delay(10)
+    END;
+    crt.Close
+  END
+END Run;
+
+END Keys.
+```
+
+The example looks for a key every 10 ms, as a game does between the steps of its picture; a program
+that only waits for keys calls ReadKey alone. VT100 writes the escape sequences that crt uses, and
+has more: the cursor moved by lines and columns, lines inserted and deleted, scrolling. crt is the
+same file as in voc, and VT100 differs from voc's only in its IMPORT line, so programs written for
+voc with them compile unchanged.
 
 ## Packages
 

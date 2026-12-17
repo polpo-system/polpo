@@ -302,6 +302,10 @@ import `Strings := oocStrings`: a plain `Strings` is the Oakwood module in voc b
 Oberon in polpo, whose procedures take their arguments in another order. `vocsync.From` (in
 `src/test`) copies voc's files into polpo, `vocsync.To` back.
 
+`crt` and `VT100` come from voc too (its src/library/terminal and src/runtime): full screen console
+programs with colours, the cursor placed anywhere and keys read as they are pressed, arrows and
+function keys included. programming.md has an example.
+
 ### none, a console editor
 
 `none` (it was called xxs) is a small nano-like editor for the console, the size that fits every terminal:
