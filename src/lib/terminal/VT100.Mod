@@ -1,6 +1,6 @@
 MODULE VT100;
 
-IMPORT Out, Strings;
+IMPORT Out, Strings := oocStrings;
  (* reference http://en.wikipedia.org/wiki/ANSI_escape_code
   & http://misc.flogisoft.com/bash/tip_colors_and_formatting
  *)
