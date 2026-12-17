@@ -1,9 +1,18 @@
-MODULE TestCRT;
-IMPORT crt, VT100, Out, Modules, Platform;
+MODULE TestCRT;  (** crt and VT100 in one of the modes of voc's src/test/terminal/TestCRT.Mod, for CRTTest *)
+
+(* voc's TestCRT is a program whose body reads the mode from its arguments; here the body is Do, which CRTTest
+  calls in a child process with the terminal or the pipes of each case. Run does the same from the command line:
+  loksh TestCRT.Run keys 3 reads three keys. *)
+
+IMPORT crt, VT100, Out, Platform, In;
+
 VAR mode: ARRAY 32 OF CHAR; n, i: LONGINT;
     tiny: ARRAY 1 OF CHAR;
+
+(** mode: output, clear, pipe, keys (n keys), poll, halt, reopen or cleanup *)
+PROCEDURE Do*(m: ARRAY OF CHAR; keys: LONGINT);
 BEGIN
-   Modules.GetArg(1, mode);
+   COPY(m, mode); n := keys;
    ASSERT(crt.ReadKey() = crt.KeyNone, 100);
    ASSERT(~crt.KeyPressed(), 100);
    crt.Close;
@@ -33,7 +42,7 @@ BEGIN
       ASSERT(~crt.KeyPressed(), 100);
       Out.String("ready"); Out.Ln;
       IF mode = "keys" THEN
-         n := 1; Modules.GetIntArg(2, n); i := 0;
+         i := 0;
          WHILE i < n DO
             Out.String("key:"); Out.Int(crt.ReadKey(), 0); Out.Ln; INC(i)
          END
@@ -51,4 +60,14 @@ BEGIN
          Out.String("done"); Out.Ln
       END
    END
+END Do;
+
+(** TestCRT.Run mode [n] *)
+PROCEDURE Run*;
+VAR m: ARRAY 32 OF CHAR; k: LONGINT;
+BEGIN
+   In.Open; In.Name(m); k := 1;
+   IF In.Done THEN In.LongInt(k); IF ~In.Done THEN k := 1 END; Do(m, k) END
+END Run;
+
 END TestCRT.
