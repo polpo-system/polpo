@@ -14,15 +14,27 @@ MODULE Platform;  (** the part of voc's Platform that the modules shared with vo
     a variable set to "" counts as not set. In loksh, Kernel.Log records each variable looked up,
     with its value.
   - Exit(1) leaves without the termination handlers of the modules: Kernel.Shutdown(1) means a
-    normal end, with exit status 0. *)
+    normal end, with exit status 0.
+  - A TerminalState is the number of a saved state of a terminal (32 at most), not an address; the
+    terminal procedures work through termios. StdIn, StdOut and StdErr are plain constants. *)
 
-IMPORT SYSTEM, Kernel, Linux0, traps;
+IMPORT SYSTEM, Kernel, Linux0, traps, termios;
+
+CONST
+  StdIn* = 0; StdOut* = 1; StdErr* = 2;  (** the standard files *)
+  MaxStates = 32;
+  EINTR = 4; EBADF = 9; ENOMEM = 12; ENOTTY = 25;
 
 TYPE
   SignalHandler* = PROCEDURE (signal: LONGINT);
+  ErrorCode* = INTEGER;  (** 0, or the error number of Linux *)
+  FileHandle* = LONGINT;
+  TerminalState* = LONGINT;
+  Settings = POINTER TO termios.Termios;
 
 VAR
   interrupt: SignalHandler;
+  states: ARRAY MaxStates OF Settings;
 
 (** milliseconds since the program started, MOD 7FFFFFFFH *)
 PROCEDURE Time*(): LONGINT;
@@ -81,6 +93,93 @@ PROCEDURE Exit*(code: LONGINT);
 BEGIN
   IF (code = 1) OR (code < 0) THEN Linux0.Exit0(code) ELSE Kernel.Shutdown(code) END
 END Exit;
+
+(** e is the error of a system call interrupted by a signal: it can be tried again *)
+PROCEDURE Interrupted*(e: ErrorCode): BOOLEAN;
+BEGIN RETURN e = EINTR
+END Interrupted;
+
+(** reads up to l bytes from h to p; n of them came *)
+PROCEDURE Read*(h: FileHandle; p, l: LONGINT; VAR n: LONGINT): ErrorCode;
+VAR r: LONGINT;
+BEGIN
+  r := Linux0.Read0(h, p, l);
+  IF r < 0 THEN n := 0; RETURN SHORT(-r) END;
+  n := r; RETURN 0
+END Read;
+
+PROCEDURE NewState(VAR state: TerminalState): BOOLEAN;
+VAR i: LONGINT;
+BEGIN
+  i := 0; WHILE (i < MaxStates) & (states[i] # NIL) DO INC(i) END;
+  IF i = MaxStates THEN state := 0; RETURN FALSE END;
+  NEW(states[i]); state := i + 1; RETURN TRUE
+END NewState;
+
+PROCEDURE Valid(state: TerminalState): BOOLEAN;
+BEGIN RETURN (state > 0) & (state <= MaxStates) & (states[state - 1] # NIL)
+END Valid;
+
+(** releases a state of CaptureTerminalState or CopyTerminalState; state becomes 0 *)
+PROCEDURE ReleaseTerminalState*(VAR state: TerminalState);
+BEGIN
+  IF Valid(state) THEN states[state - 1] := NIL END;
+  state := 0
+END ReleaseTerminalState;
+
+(** the settings of the terminal h, kept as state *)
+PROCEDURE CaptureTerminalState*(h: FileHandle; VAR state: TerminalState): ErrorCode;
+VAR r: LONGINT;
+BEGIN
+  state := 0;
+  IF h < 0 THEN RETURN EBADF END;
+  IF ~NewState(state) THEN RETURN ENOMEM END;
+  r := termios.Get(h, states[state - 1]^);
+  IF r < 0 THEN ReleaseTerminalState(state); RETURN SHORT(-r) END;
+  RETURN 0
+END CaptureTerminalState;
+
+(** the terminal h gets the settings of state *)
+PROCEDURE RestoreTerminalState*(h: FileHandle; state: TerminalState): ErrorCode;
+VAR r: LONGINT;
+BEGIN
+  ASSERT(Valid(state), 100);
+  IF h < 0 THEN RETURN EBADF END;
+  r := termios.Set(h, states[state - 1]^);
+  IF r < 0 THEN RETURN SHORT(-r) END;
+  RETURN 0
+END RestoreTerminalState;
+
+(** a new state with the settings of source *)
+PROCEDURE CopyTerminalState*(source: TerminalState; VAR copy: TerminalState): ErrorCode;
+BEGIN
+  ASSERT(Valid(source), 100);
+  IF ~NewState(copy) THEN RETURN ENOMEM END;
+  states[copy - 1]^ := states[source - 1]^;
+  RETURN 0
+END CopyTerminalState;
+
+(** state without echo, lines, signals and flow control: a read returns each byte, Enter is CR *)
+PROCEDURE MakeTerminalRaw*(state: TerminalState);
+BEGIN
+  ASSERT(Valid(state), 100);
+  termios.MakeRaw(states[state - 1]^)
+END MakeTerminalRaw;
+
+(** a read with state returns what came within tenths tenths of a second, maybe nothing *)
+PROCEDURE SetTerminalTimeout*(state: TerminalState; tenths: INTEGER);
+BEGIN
+  ASSERT(Valid(state) & (tenths >= 0) & (tenths <= 255), 100);
+  termios.Timeout(states[state - 1]^, tenths)
+END SetTerminalTimeout;
+
+(** the lines and columns of the terminal h *)
+PROCEDURE GetTerminalSize*(h: FileHandle; VAR lines, columns: INTEGER): ErrorCode;
+VAR rows, cols: LONGINT;
+BEGIN
+  IF termios.WinSize(h, rows, cols) THEN lines := SHORT(rows); columns := SHORT(cols); RETURN 0 END;
+  RETURN ENOTTY
+END GetTerminalSize;
 
 BEGIN
   interrupt := NIL
