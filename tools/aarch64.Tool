@@ -47,6 +47,9 @@ a64compiler.Compile /s src/cli/traps.Mod
 a64compiler.Compile /s src/cli/progstart.Mod
 a64compiler.Compile /s src/cli/Platform.Mod
 a64compiler.Compile /s src/cli/Args.Mod
+a64compiler.Compile /s src/cli/Heap.Mod
+a64compiler.Compile /s src/lib/terminal/VT100.Mod
+a64compiler.Compile /s src/lib/terminal/crt.Mod
 a64compiler.Compile /s src/cli/aarch64/Coroutines0.Mod
 a64compiler.Compile /s src/cli/Coroutines.Mod
 a64compiler.Compile /s src/cli/Channels.Mod

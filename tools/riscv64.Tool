@@ -47,6 +47,9 @@ rv64compiler.Compile /s src/cli/traps.Mod
 rv64compiler.Compile /s src/cli/progstart.Mod
 rv64compiler.Compile /s src/cli/Platform.Mod
 rv64compiler.Compile /s src/cli/Args.Mod
+rv64compiler.Compile /s src/cli/Heap.Mod
+rv64compiler.Compile /s src/lib/terminal/VT100.Mod
+rv64compiler.Compile /s src/lib/terminal/crt.Mod
 rv64compiler.Compile /s src/cli/riscv/Coroutines0.Mod
 rv64compiler.Compile /s src/cli/Coroutines.Mod
 rv64compiler.Compile /s src/cli/Channels.Mod
